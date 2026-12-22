@@ -1,0 +1,10 @@
+[project]
+name = "preppilot"
+version = "1.0.0"
+description = "AI-powered technical interview preparation and RAG knowledge platform"
+requires-python = ">=3.11"
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+addopts = "-ra"

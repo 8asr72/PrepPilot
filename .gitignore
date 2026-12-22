@@ -1,0 +1,17 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+
+# Environment & secrets
+.env
+.streamlit/secrets.toml
+
+# Runtime data
+data/preppilot.db
+data/preppilot.db-*
+data/uploads/
+data/resumes/
+data/indexes/
+data/sample_docs/

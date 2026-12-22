@@ -1,0 +1,1225 @@
+"""Clean, structured Streamlit frontend for PrepPilot."""
+
+from __future__ import annotations
+
+import os
+import sys
+from pathlib import Path
+from typing import Any
+
+import pandas as pd
+import streamlit as st
+
+ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from frontend.api_client import PrepPilotClient  # noqa: E402
+
+st.set_page_config(
+    page_title="PrepPilot - Technical interview preparation",
+    page_icon=":material/school:",
+    layout="wide",
+    initial_sidebar_state="expanded",
+)
+
+DEFAULT_API_URL = os.getenv("PREPPILOT_API_URL", "http://127.0.0.1:8000")
+DEFAULT_GROQ_MODELS = [
+    "openai/gpt-oss-120b",
+    "openai/gpt-oss-20b",
+    "llama-3.1-8b-instant",
+]
+RETRIEVAL_MODE_LABELS = {
+    "hybrid_rrf_rerank": "Hybrid + reranker (FAISS, BM25, RRF, Cross-Encoder)",
+    "hybrid_rrf": "Hybrid (FAISS, BM25, RRF)",
+    "vector_only": "Vector only (FAISS cosine)",
+    "bm25_only": "Keyword only (BM25)",
+}
+SHORT_MODE_LABELS = {
+    "hybrid_rrf_rerank": "Hybrid + rerank",
+    "hybrid_rrf": "Hybrid RRF",
+    "vector_only": "Vector only",
+    "bm25_only": "BM25 only",
+}
+DIFFICULTY_LEVELS = ["beginner", "intermediate", "advanced"]
+EXPLANATION_STYLES = {
+    "concise": "Concise",
+    "detailed": "Detailed",
+    "step_by_step": "Step by step",
+}
+
+
+def init_state() -> None:
+    st.session_state.setdefault("api_url", DEFAULT_API_URL)
+    st.session_state.setdefault("active_session_id", None)
+    st.session_state.setdefault("active_interview_id", None)
+    st.session_state.setdefault("groq_models", list(DEFAULT_GROQ_MODELS))
+    st.session_state.setdefault("last_summary", None)
+    st.session_state.setdefault("last_chunks_doc_id", None)
+
+
+def get_client() -> PrepPilotClient:
+    return PrepPilotClient(st.session_state["api_url"])
+
+
+def page_header(title: str, subtitle: str) -> None:
+    st.title(title)
+    st.caption(subtitle)
+    st.space("small")
+
+
+def render_citations(citations: list[dict[str, Any]]) -> None:
+    if not citations:
+        return
+    with st.expander(f"Supporting sources ({len(citations)})", icon=":material/menu_book:"):
+        score_rows = []
+        for idx, c in enumerate(citations, start=1):
+            score_rows.append(
+                {
+                    "Source": f"Source {idx}",
+                    "File": c.get("filename", ""),
+                    "Subject": c.get("subject", ""),
+                    "Page": c.get("page_number"),
+                    "Final": c.get("final_score"),
+                    "Vector": c.get("vector_score"),
+                    "BM25": c.get("bm25_score"),
+                    "RRF": c.get("rrf_score"),
+                    "Rerank": c.get("rerank_score"),
+                }
+            )
+        st.dataframe(
+            pd.DataFrame(score_rows),
+            hide_index=True,
+            width="stretch",
+            alt="Retrieval scores and source metadata for the cited passages",
+        )
+        for idx, c in enumerate(citations, start=1):
+            with st.container(border=True):
+                st.markdown(
+                    f"**Source {idx} - {c.get('filename', '')}** "
+                    f"({c.get('subject', '')}, page {c.get('page_number', '-')})"
+                )
+                st.caption(c.get("snippet", ""))
+
+
+def render_mode_badge(label: str, ok: bool) -> None:
+    color = "green" if ok else "orange"
+    icon = ":material/check_circle:" if ok else ":material/warning:"
+    st.badge(label, color=color, icon=icon)
+
+
+init_state()
+
+# ------------------------------------------------------------------------------
+# Sidebar: brand, navigation, compact system status, settings drawer
+# ------------------------------------------------------------------------------
+with st.sidebar:
+    st.markdown("### PrepPilot")
+    st.caption("Technical interview and RAG workspace")
+
+    nav_options = [
+        "Overview",
+        "Study chat",
+        "Knowledge base",
+        "Study lab",
+        "Retrieval inspector",
+        "Resume and mock interview",
+        "Evaluation",
+    ]
+    nav_icons = {
+        "Overview": ":material/dashboard:",
+        "Study chat": ":material/chat:",
+        "Knowledge base": ":material/library_books:",
+        "Study lab": ":material/quiz:",
+        "Retrieval inspector": ":material/compare_arrows:",
+        "Resume and mock interview": ":material/assignment_ind:",
+        "Evaluation": ":material/analytics:",
+    }
+    page = st.radio(
+        "Navigation",
+        options=nav_options,
+        format_func=lambda opt: f"{nav_icons[opt]}  {opt}",
+        label_visibility="collapsed",
+        key="nav_page",
+    )
+
+    st.space("small")
+    client = get_client()
+    health: dict[str, Any] | None = None
+    health_error: str | None = None
+    try:
+        health = client.health()
+    except Exception as exc:
+        health_error = str(exc)
+
+    with st.container(border=True):
+        st.caption("System status")
+        if health is None:
+            render_mode_badge("Backend unreachable", False)
+            st.caption(f"URL: `{st.session_state['api_url']}`")
+        else:
+            llm_info = health["llm"]
+            emb_info = health["embedder"]
+            rr_info = health["reranker"]
+
+            if llm_info["configured"]:
+                render_mode_badge(f"LLM: {llm_info['model']}", True)
+            else:
+                render_mode_badge("LLM: offline extractive", False)
+
+            render_mode_badge(
+                f"Embeddings: {emb_info['backend']}",
+                not emb_info.get("is_fallback"),
+            )
+            render_mode_badge(
+                f"Reranker: {rr_info['backend']}",
+                not rr_info.get("is_fallback"),
+            )
+            st.caption(
+                f"{health['documents_count']} documents  |  {health['chunks_indexed']} chunks indexed"
+            )
+
+    with st.expander("Settings", icon=":material/settings:"):
+        api_input = st.text_input(
+            "Backend API URL",
+            value=st.session_state["api_url"],
+            key="settings_api_url",
+        )
+        g_key = st.text_input(
+            "Groq API key",
+            type="password",
+            placeholder="gsk_...",
+            key="settings_groq_key",
+        )
+
+        available_models = list(st.session_state["groq_models"] or DEFAULT_GROQ_MODELS)
+        current_model = (
+            health["llm"].get("model") if health else available_models[0]
+        ) or available_models[0]
+        if current_model not in available_models:
+            available_models.insert(0, current_model)
+
+        g_model = st.selectbox(
+            "Groq model",
+            options=available_models,
+            index=available_models.index(current_model),
+            key="settings_groq_model",
+        )
+        custom_model = st.text_input(
+            "Custom model ID (optional)",
+            value="",
+            placeholder="openai/gpt-oss-120b",
+            key="settings_custom_model",
+        )
+        chosen_model = custom_model.strip() or g_model
+
+        if st.button("Apply settings", type="primary", width="stretch", key="apply_settings_btn"):
+            st.session_state["api_url"] = api_input.strip() or DEFAULT_API_URL
+            active_client = get_client()
+            try:
+                active_client.update_config(
+                    groq_api_key=g_key if g_key else None,
+                    groq_model=chosen_model,
+                )
+                models_resp = active_client.list_groq_models()
+                st.session_state["groq_models"] = models_resp.get("models", DEFAULT_GROQ_MODELS)
+                st.success(f"Settings saved (models: {models_resp.get('source', 'defaults')}).")
+                st.rerun()
+            except Exception as exc:
+                st.error(str(exc), icon=":material/error:")
+
+        if st.button("Refresh model list", width="stretch", key="refresh_models_btn"):
+            try:
+                models_resp = get_client().list_groq_models()
+                st.session_state["groq_models"] = models_resp.get("models", DEFAULT_GROQ_MODELS)
+                if models_resp.get("error"):
+                    st.warning(models_resp["error"], icon=":material/warning:")
+                else:
+                    st.success(f"Loaded {len(st.session_state['groq_models'])} models.")
+                st.rerun()
+            except Exception as exc:
+                st.error(str(exc), icon=":material/error:")
+
+        if health and st.button(
+            "Load sample documents",
+            width="stretch",
+            icon=":material/download:",
+            key="seed_samples_btn",
+        ):
+            with st.spinner("Indexing sample PDFs across 7 subjects..."):
+                try:
+                    res = client.seed_samples()
+                    added = res.get("seeded_count", 0)
+                    if added:
+                        st.success(f"Added {added} sample documents.")
+                    else:
+                        st.info("All 7 sample documents are already indexed.")
+                    st.rerun()
+                except Exception as exc:
+                    st.error(str(exc), icon=":material/error:")
+
+if health is None:
+    st.error(
+        f"Cannot connect to the FastAPI backend at `{st.session_state['api_url']}`. "
+        f"Start it with `.\\.venv\\Scripts\\uvicorn.exe preppilot.api.main:app --host 127.0.0.1 --port 8000`.\n\n"
+        f"Details: `{health_error}`",
+        title="Backend unavailable",
+        icon=":material/error:",
+    )
+    st.stop()
+
+if health["embedder"].get("is_fallback") and health["embedder"].get("fallback_reason"):
+    st.warning(
+        health["embedder"]["fallback_reason"],
+        title="Embedding fallback active",
+        icon=":material/warning:",
+    )
+
+subjects: list[str] = list(
+    health.get("subjects", ["DBMS", "OS", "CN", "DSA", "Java", "Python", "SQL", "General"])
+)
+
+# ------------------------------------------------------------------------------
+# Overview
+# ------------------------------------------------------------------------------
+if page == "Overview":
+    page_header(
+        "Overview",
+        "Centralized status for your knowledge base, mock interview readiness, and retrieval benchmarks.",
+    )
+
+    docs_payload = client.list_documents()
+    progress = client.mock_progress()
+    eval_runs = client.list_evaluation_runs()["runs"]
+
+    k1, k2, k3, k4 = st.columns(4)
+    k1.metric("Documents indexed", len(docs_payload["documents"]), border=True, height="stretch")
+    k2.metric("Indexed chunks", docs_payload["total_chunks"], border=True, height="stretch")
+    k3.metric("Completed mock interviews", progress["completed_interviews"], border=True, height="stretch")
+    k4.metric(
+        "Average mock score",
+        f"{progress['average_overall_score']:.1f} / 10",
+        border=True,
+        height="stretch",
+    )
+
+    st.space("small")
+    left, right = st.columns(2, gap="medium")
+
+    with left:
+        with st.container(border=True, height="stretch"):
+            st.subheader("Subject coverage")
+            stats = docs_payload.get("subject_stats", [])
+            if stats:
+                df_stats = pd.DataFrame(stats)
+                st.bar_chart(
+                    df_stats.set_index("subject")[["chunk_count"]],
+                    height=260,
+                    alt="Number of indexed chunks across uploaded subjects",
+                )
+                st.dataframe(
+                    df_stats.rename(
+                        columns={
+                            "subject": "Subject",
+                            "doc_count": "Documents",
+                            "page_count": "Pages",
+                            "chunk_count": "Chunks",
+                        }
+                    ),
+                    hide_index=True,
+                    width="stretch",
+                    alt="Document, page, and chunk totals grouped by subject",
+                )
+            else:
+                st.caption(
+                    "No study documents indexed yet. Open Settings in the sidebar to load sample "
+                    "documents, or upload files in Knowledge base."
+                )
+
+    with right:
+        with st.container(border=True, height="stretch"):
+            st.subheader("Mock interview weak areas")
+            weak = progress.get("recurring_weak_areas", [])
+            if weak:
+                df_weak = pd.DataFrame(weak).rename(
+                    columns={"topic": "Topic", "count": "Occurrences"}
+                )
+                st.dataframe(
+                    df_weak,
+                    hide_index=True,
+                    width="stretch",
+                    alt="Recurring weak topics flagged across completed mock interviews",
+                )
+            else:
+                st.caption("Complete a mock interview to track weak areas and recommendations.")
+
+            if eval_runs:
+                st.space("small")
+                latest = eval_runs[0]
+                st.subheader(f"Latest benchmark: {latest['name']}")
+                rows = [
+                    {
+                        "Mode": SHORT_MODE_LABELS.get(mode, mode),
+                        "Precision@K": vals["precision_at_k"],
+                        "Recall@K": vals["recall_at_k"],
+                        "MRR": vals["mrr"],
+                        "Avg ms": vals["latency"]["avg_ms"],
+                    }
+                    for mode, vals in latest["summary"].items()
+                ]
+                st.dataframe(
+                    pd.DataFrame(rows),
+                    hide_index=True,
+                    width="stretch",
+                    alt="Latest retrieval benchmark comparing precision, recall, MRR, and latency",
+                )
+
+# ------------------------------------------------------------------------------
+# Study chat (RAG)
+# ------------------------------------------------------------------------------
+elif page == "Study chat":
+    page_header(
+        "Study chat",
+        "Ask source-grounded technical questions with conversation memory and exact document citations.",
+    )
+
+    sessions_data = client.list_sessions()["sessions"]
+    session_options = {
+        s["session_id"]: f"{s['title']} ({s['message_count']} msgs)"
+        for s in sessions_data
+    }
+    active_session = st.session_state["active_session_id"]
+    if active_session not in session_options:
+        active_session = sessions_data[0]["session_id"] if sessions_data else None
+        st.session_state["active_session_id"] = active_session
+
+    with st.container(border=True):
+        c_sess, c_opts, c_new, c_del = st.columns([4, 2, 1.3, 1.1], vertical_alignment="bottom")
+        with c_sess:
+            if session_options:
+                keys = list(session_options.keys())
+                idx = keys.index(active_session) if active_session in keys else 0
+                selected_id = st.selectbox(
+                    "Conversation session",
+                    options=keys,
+                    index=idx,
+                    format_func=lambda k: session_options[k],
+                    key="chat_session_select",
+                )
+                st.session_state["active_session_id"] = selected_id
+            else:
+                selected_id = None
+                st.text_input(
+                    "Conversation session",
+                    value="No sessions yet - ask a question below",
+                    disabled=True,
+                    key="chat_session_empty",
+                )
+        with c_opts:
+            with st.popover("Retrieval options", icon=":material/tune:", width="stretch"):
+                chat_subject = st.selectbox("Subject filter", ["All"] + subjects, key="chat_subject")
+                chat_mode = st.selectbox(
+                    "Retrieval pipeline",
+                    options=list(RETRIEVAL_MODE_LABELS.keys()),
+                    format_func=lambda m: RETRIEVAL_MODE_LABELS[m],
+                    key="chat_mode",
+                )
+                chat_style = st.segmented_control(
+                    "Explanation style",
+                    options=list(EXPLANATION_STYLES.keys()),
+                    default="concise",
+                    format_func=lambda s: EXPLANATION_STYLES[s],
+                    key="chat_style",
+                ) or "concise"
+                chat_top_k = st.number_input("Top-K passages", 1, 12, 5, key="chat_top_k")
+        with c_new:
+            if st.button("New chat", icon=":material/add:", width="stretch", key="new_chat_btn"):
+                try:
+                    created = client.create_session(title="New study session")
+                    st.session_state["active_session_id"] = created["session_id"]
+                    st.rerun()
+                except Exception as exc:
+                    st.error(str(exc), icon=":material/error:")
+        with c_del:
+            if st.button(
+                "Delete",
+                icon=":material/delete:",
+                width="stretch",
+                disabled=selected_id is None,
+                key="del_chat_btn",
+            ):
+                try:
+                    client.delete_session(selected_id)  # type: ignore[arg-type]
+                    st.session_state["active_session_id"] = None
+                    st.rerun()
+                except Exception as exc:
+                    st.error(str(exc), icon=":material/error:")
+
+    st.caption(
+        f"Active configuration: {SHORT_MODE_LABELS.get(chat_mode, chat_mode)}  |  "
+        f"Subject: {chat_subject}  |  Style: {EXPLANATION_STYLES.get(chat_style, chat_style)}  |  "
+        f"Top-K: {int(chat_top_k)}"
+    )
+
+    if selected_id:
+        messages = client.get_session_messages(selected_id)["messages"]
+        prev_user_q = ""
+        for m in messages:
+            if m["role"] == "user":
+                prev_user_q = m["content"]
+            with st.chat_message(m["role"]):
+                st.markdown(m["content"])
+                if m["role"] == "assistant":
+                    rm = m.get("retrieval_meta", {})
+                    lat = rm.get("latency_ms", {})
+                    rw = rm.get("rewritten_query")
+                    parts = []
+                    if rm.get("mode"):
+                        parts.append(f"Pipeline: {SHORT_MODE_LABELS.get(rm['mode'], rm['mode'])}")
+                    if rm.get("provider"):
+                        parts.append(f"Generator: {rm['provider']}")
+                    if lat.get("end_to_end_ms") is not None:
+                        parts.append(f"Latency: {lat['end_to_end_ms']} ms")
+                    if rw and rw != prev_user_q:
+                        parts.append(f"Search query: {rw}")
+                    if parts:
+                        st.caption("  |  ".join(parts))
+                    render_citations(m.get("citations", []))
+    else:
+        with st.container(border=True):
+            st.caption(
+                "Ask a question below to start a new session. Example prompts: "
+                "\"What is ACID in DBMS?\", \"Compare processes and threads\", "
+                "\"How does Java HashMap handle collisions?\""
+            )
+
+    prompt = st.chat_input("Ask a technical interview question or follow up on the previous answer")
+    if prompt:
+        with st.chat_message("user"):
+            st.markdown(prompt)
+        with st.chat_message("assistant"):
+            with st.spinner("Retrieving relevant passages and generating answer..."):
+                try:
+                    reply = client.ask(
+                        question=prompt,
+                        session_id=selected_id,
+                        subject=chat_subject,
+                        mode=chat_mode,
+                        top_k=int(chat_top_k),
+                        explanation_style=chat_style,
+                    )
+                    st.session_state["active_session_id"] = reply["session_id"]
+                    st.markdown(reply["answer"])
+                    render_citations(reply.get("citations", []))
+                    st.rerun()
+                except Exception as exc:
+                    st.error(str(exc), icon=":material/error:")
+
+# ------------------------------------------------------------------------------
+# Knowledge base
+# ------------------------------------------------------------------------------
+elif page == "Knowledge base":
+    page_header(
+        "Knowledge base",
+        "Upload, chunk, index, inspect, summarize, and manage your technical study materials.",
+    )
+
+    with st.container(border=True):
+        st.subheader("Upload document")
+        u1, u2 = st.columns([2, 1])
+        uploaded = u1.file_uploader(
+            "Study file (PDF, DOCX, TXT, or MD)",
+            type=["pdf", "docx", "txt", "md"],
+            key="kb_uploader",
+        )
+        doc_subject = u2.selectbox("Subject", subjects, key="kb_subject")
+
+        c1, c2, c3, c4 = st.columns([1.4, 1, 1.4, 1.2], vertical_alignment="bottom")
+        strategy = c1.segmented_control(
+            "Chunking strategy",
+            options=["recursive", "fixed"],
+            default="recursive",
+            format_func=lambda s: s.capitalize(),
+            key="kb_strategy",
+        ) or "recursive"
+        chunk_size = c2.number_input("Chunk size (chars)", 200, 3000, 1000, 50, key="kb_chunk_size")
+        chunk_overlap = c3.slider(
+            "Chunk overlap (chars)",
+            0,
+            min(400, int(chunk_size) - 50),
+            150,
+            10,
+            key="kb_chunk_overlap",
+        )
+        with c4:
+            ingest_clicked = st.button(
+                "Ingest document",
+                type="primary",
+                icon=":material/upload_file:",
+                disabled=uploaded is None,
+                width="stretch",
+                key="kb_ingest_btn",
+            )
+
+        if ingest_clicked and uploaded is not None:
+            with st.spinner("Extracting text, chunking, embedding, and updating indexes..."):
+                try:
+                    res = client.upload_document(
+                        filename=uploaded.name,
+                        content=uploaded.getvalue(),
+                        subject=doc_subject,
+                        chunking_strategy=strategy,
+                        chunk_size=int(chunk_size),
+                        chunk_overlap=int(chunk_overlap),
+                    )
+                    if res.get("deduplicated"):
+                        st.warning(
+                            f"Already indexed as `{res['doc_id']}`; duplicate upload skipped.",
+                            icon=":material/warning:",
+                        )
+                    else:
+                        st.success(
+                            f"Indexed **{res['filename']}** ({res['page_count']} pages, "
+                            f"{res['chunk_count']} chunks using {res['chunking_strategy']} chunking).",
+                            icon=":material/check_circle:",
+                        )
+                    st.rerun()
+                except Exception as exc:
+                    st.error(str(exc), icon=":material/error:")
+
+    st.space("small")
+    with st.container(border=True):
+        h1, h2 = st.columns([3, 1.5], vertical_alignment="bottom")
+        h1.subheader("Indexed library")
+        subj_filter = h2.selectbox(
+            "Filter by subject",
+            ["All"] + subjects,
+            key="kb_filter_subject",
+        )
+        library = client.list_documents(subject=subj_filter)["documents"]
+
+        if not library:
+            st.caption("No documents match the current filter.")
+        else:
+            df_lib = pd.DataFrame(
+                [
+                    {
+                        "ID": d["doc_id"],
+                        "File": d["filename"],
+                        "Subject": d["subject"],
+                        "Pages": d["page_count"],
+                        "Chunks": d["chunk_count"],
+                        "Strategy": d["chunking_strategy"],
+                        "Size / overlap": f"{d['chunk_size']} / {d['chunk_overlap']}",
+                    }
+                    for d in library
+                ]
+            )
+            st.dataframe(
+                df_lib,
+                hide_index=True,
+                width="stretch",
+                alt="Indexed study documents with subject tags, page counts, and chunking settings",
+            )
+
+            doc_map = {d["doc_id"]: f"{d['filename']} ({d['subject']})" for d in library}
+            a1, a2, a3, a4 = st.columns([3, 1.2, 1.2, 1.1], vertical_alignment="bottom")
+            selected_doc = a1.selectbox(
+                "Selected document",
+                options=list(doc_map.keys()),
+                format_func=lambda k: doc_map[k],
+                key="kb_selected_doc",
+            )
+            if a2.button("Summarize", icon=":material/summarize:", width="stretch", key="kb_sum_btn"):
+                with st.spinner("Generating document summary..."):
+                    try:
+                        st.session_state["last_summary"] = client.summarize_document(selected_doc)
+                        st.session_state["last_chunks_doc_id"] = None
+                    except Exception as exc:
+                        st.error(str(exc), icon=":material/error:")
+            if a3.button("Inspect chunks", icon=":material/view_list:", width="stretch", key="kb_chunks_btn"):
+                st.session_state["last_chunks_doc_id"] = selected_doc
+                st.session_state["last_summary"] = None
+            if a4.button("Delete", icon=":material/delete:", width="stretch", key="kb_del_btn"):
+                try:
+                    client.delete_document(selected_doc)
+                    st.session_state["last_summary"] = None
+                    st.session_state["last_chunks_doc_id"] = None
+                    st.success("Document deleted and retrieval indexes rebuilt.")
+                    st.rerun()
+                except Exception as exc:
+                    st.error(str(exc), icon=":material/error:")
+
+    summary_payload = st.session_state.get("last_summary")
+    if summary_payload:
+        with st.container(border=True):
+            st.subheader(f"Summary: {summary_payload['filename']}")
+            st.caption(
+                f"Subject: {summary_payload['subject']}  |  Pages: {summary_payload['page_count']}  |  "
+                f"Generator: {summary_payload['provider']}"
+            )
+            st.markdown(summary_payload["summary"])
+
+    chunks_doc_id = st.session_state.get("last_chunks_doc_id")
+    if chunks_doc_id:
+        try:
+            payload = client.get_document_chunks(chunks_doc_id)
+            chunks = payload["chunks"]
+            with st.container(border=True):
+                st.subheader(f"Chunks: {payload['document']['filename']}")
+                st.caption(f"Showing first {min(len(chunks), 12)} of {len(chunks)} indexed chunks.")
+                for ch in chunks[:12]:
+                    with st.expander(
+                        f"Chunk {ch['chunk_index']} - page {ch['page_number']} ({ch['char_count']} chars)"
+                    ):
+                        st.write(ch["text"])
+        except Exception:
+            st.session_state["last_chunks_doc_id"] = None
+
+# ------------------------------------------------------------------------------
+# Study lab
+# ------------------------------------------------------------------------------
+elif page == "Study lab":
+    page_header(
+        "Study lab",
+        "Generate interview questions, topic-wise practice exercises, and recommended next topics.",
+    )
+
+    tab_q, tab_ex, tab_rel = st.tabs(
+        ["Interview questions", "Practice exercises", "Related topics"]
+    )
+
+    with tab_q:
+        with st.container(border=True):
+            c1, c2, c3, c4 = st.columns([3, 1.5, 1.6, 1], vertical_alignment="bottom")
+            q_topic = c1.text_input("Topic", value="ACID transactions and normalization", key="q_topic")
+            q_subj = c2.selectbox("Subject", ["All"] + subjects, key="q_subj")
+            q_diff = c3.selectbox(
+                "Difficulty",
+                DIFFICULTY_LEVELS,
+                index=1,
+                format_func=lambda d: d.capitalize(),
+                key="q_diff",
+            )
+            q_count = c4.number_input("Count", 1, 10, 5, key="q_count")
+            gen_q = st.button("Generate questions", type="primary", icon=":material/auto_awesome:", key="gen_q_btn")
+
+        if gen_q:
+            with st.spinner("Retrieving context and generating questions..."):
+                try:
+                    res = client.generate_questions(
+                        topic=q_topic,
+                        difficulty=q_diff,
+                        count=int(q_count),
+                        subject=q_subj,
+                    )
+                    st.caption(f"Generator: {res.get('provider', 'unknown')}")
+                    for i, q in enumerate(res.get("questions", []), start=1):
+                        with st.expander(
+                            f"Q{i} ({q.get('difficulty', q_diff).capitalize()}): {q['question']}",
+                            expanded=(i <= 2),
+                        ):
+                            st.markdown("**Expected key points**")
+                            for pt in q.get("expected_key_points", []):
+                                st.markdown(f"- {pt}")
+                            if q.get("follow_up"):
+                                st.caption(f"Follow-up: {q['follow_up']}")
+                    render_citations(res.get("citations", []))
+                except Exception as exc:
+                    st.error(str(exc), icon=":material/error:")
+
+    with tab_ex:
+        with st.container(border=True):
+            c1, c2, c3, c4 = st.columns([3, 1.5, 1.6, 1], vertical_alignment="bottom")
+            ex_topic = c1.text_input("Topic", value="SQL window functions and joins", key="ex_topic")
+            ex_subj = c2.selectbox("Subject", ["All"] + subjects, key="ex_subj")
+            ex_diff = c3.selectbox(
+                "Difficulty",
+                DIFFICULTY_LEVELS,
+                index=1,
+                format_func=lambda d: d.capitalize(),
+                key="ex_diff",
+            )
+            ex_count = c4.number_input("Count", 1, 6, 3, key="ex_count")
+            gen_ex = st.button("Generate exercises", type="primary", icon=":material/edit_note:", key="gen_ex_btn")
+
+        if gen_ex:
+            with st.spinner("Creating topic-wise practice exercises..."):
+                try:
+                    res = client.generate_exercises(
+                        topic=ex_topic,
+                        difficulty=ex_diff,
+                        count=int(ex_count),
+                        subject=ex_subj,
+                    )
+                    st.caption(f"Generator: {res.get('provider', 'unknown')}")
+                    for ex in res.get("exercises", []):
+                        with st.container(border=True):
+                            st.markdown(f"**{ex['title']}**  ")
+                            st.badge(ex.get("type", "conceptual").capitalize(), color="blue")
+                            st.write(ex["prompt"])
+                            hints = ex.get("hints", [])
+                            if hints:
+                                st.caption("Hints: " + " | ".join(hints))
+                            with st.expander("Solution outline"):
+                                st.write(ex.get("solution_outline", ""))
+                    render_citations(res.get("citations", []))
+                except Exception as exc:
+                    st.error(str(exc), icon=":material/error:")
+
+    with tab_rel:
+        with st.container(border=True):
+            c1, c2, c3 = st.columns([3, 1.8, 1.5], vertical_alignment="bottom")
+            r_topic = c1.text_input("Current topic", value="Java HashMap", key="r_topic")
+            r_subj = c2.selectbox("Subject", ["All"] + subjects, key="r_subj")
+            gen_rel = c3.button("Recommend topics", type="primary", width="stretch", key="gen_rel_btn")
+
+        if gen_rel:
+            try:
+                res = client.related_topics(topic=r_topic, subject=r_subj)
+                for item in res.get("related_topics", []):
+                    with st.container(border=True):
+                        st.markdown(f"**{item['topic']}**")
+                        st.write(item.get("why_it_matters", ""))
+                        st.caption(f"Suggested prompt: {item.get('suggested_prompt', '')}")
+            except Exception as exc:
+                st.error(str(exc), icon=":material/error:")
+
+# ------------------------------------------------------------------------------
+# Retrieval inspector
+# ------------------------------------------------------------------------------
+elif page == "Retrieval inspector":
+    page_header(
+        "Retrieval inspector",
+        "Compare dense vector search, BM25 keyword search, Reciprocal Rank Fusion, and Cross-Encoder reranking.",
+    )
+
+    with st.container(border=True):
+        c1, c2, c3, c4 = st.columns([4, 1.5, 1, 1.6], vertical_alignment="bottom")
+        query = c1.text_input(
+            "Test query",
+            value="How does Java HashMap prevent O(n) collision lookup using red-black trees?",
+            key="insp_query",
+        )
+        r_subj = c2.selectbox("Subject", ["All"] + subjects, key="insp_subj")
+        r_topk = c3.number_input("Top-K", 1, 10, 4, key="insp_k")
+        run_cmp = c4.button(
+            "Compare stages",
+            type="primary",
+            icon=":material/compare_arrows:",
+            width="stretch",
+            key="insp_run_btn",
+        )
+
+    if run_cmp:
+        modes = ["vector_only", "bm25_only", "hybrid_rrf", "hybrid_rrf_rerank"]
+        lat_rows: list[dict[str, Any]] = []
+        try:
+            grid = st.grid(2, gap="medium")
+            for mode in modes:
+                resp = client.search(query=query, mode=mode, top_k=int(r_topk), subject=r_subj)
+                meta = resp["meta"]
+                lat = meta["latency_ms"]
+                lat_rows.append({"Mode": SHORT_MODE_LABELS[mode], **lat})
+                with grid.cell():
+                    with st.container(border=True, height="stretch"):
+                        st.subheader(SHORT_MODE_LABELS[mode])
+                        st.caption(
+                            f"Total latency: {lat['total_ms']} ms  |  Passages: {meta['result_count']}"
+                        )
+                        for r_i, hit in enumerate(resp["results"], start=1):
+                            st.markdown(
+                                f"**{r_i}. {hit['filename']}** "
+                                f"({hit['subject']}, p. {hit['page_number']}) - score `{hit['final_score']}`"
+                            )
+                            st.caption(hit["snippet"][:180])
+
+            st.space("small")
+            with st.container(border=True):
+                st.subheader("Stage latency breakdown (ms)")
+                df_lat = pd.DataFrame(lat_rows)
+                st.dataframe(
+                    df_lat,
+                    hide_index=True,
+                    width="stretch",
+                    alt="Per-stage latency in milliseconds across all four retrieval pipelines",
+                )
+        except Exception as exc:
+            st.error(str(exc), icon=":material/error:")
+
+# ------------------------------------------------------------------------------
+# Resume and mock interview
+# ------------------------------------------------------------------------------
+elif page == "Resume and mock interview":
+    page_header(
+        "Resume and mock interview",
+        "Analyze resumes, generate tailored technical questions, practice with rubric scoring, and track progress.",
+    )
+
+    tab_res, tab_mock, tab_prog = st.tabs(
+        ["Resume analyzer", "Mock interview", "Progress"]
+    )
+
+    with tab_res:
+        with st.container(border=True):
+            rc1, rc2, rc3 = st.columns([3.5, 1.3, 1.3], vertical_alignment="bottom")
+            r_file = rc1.file_uploader(
+                "Resume file (PDF, DOCX, or TXT)",
+                type=["pdf", "docx", "txt"],
+                key="res_uploader",
+            )
+            with rc2:
+                if st.button(
+                    "Analyze resume",
+                    type="primary",
+                    disabled=r_file is None,
+                    width="stretch",
+                    key="res_analyze_btn",
+                ):
+                    with st.spinner("Extracting skills, projects, experience, and tailored questions..."):
+                        try:
+                            res = client.upload_resume(filename=r_file.name, content=r_file.getvalue())
+                            st.success(f"Analyzed {res['filename']}.")
+                            st.rerun()
+                        except Exception as exc:
+                            st.error(str(exc), icon=":material/error:")
+            with rc3:
+                if st.button("Load sample", width="stretch", key="res_seed_btn"):
+                    try:
+                        client.seed_sample_resume()
+                        st.success("Loaded sample resume.")
+                        st.rerun()
+                    except Exception as exc:
+                        st.error(str(exc), icon=":material/error:")
+
+        resumes = client.list_resumes()["resumes"]
+        if not resumes:
+            st.caption("Upload a resume or load the sample resume to inspect extracted details.")
+        else:
+            r_map = {r["resume_id"]: r["filename"] for r in resumes}
+            sel_res_id = st.selectbox(
+                "Analyzed resumes",
+                options=list(r_map.keys()),
+                format_func=lambda k: r_map[k],
+                key="res_select",
+            )
+            cur = next(r for r in resumes if r["resume_id"] == sel_res_id)
+            parsed = cur["parsed"]
+
+            with st.container(border=True):
+                st.subheader(parsed.get("candidate_name") or cur["filename"])
+                st.caption(
+                    f"Education: {parsed.get('education') or 'Not specified'}  |  "
+                    f"Extractor: {parsed.get('extraction_provider', 'unknown')}"
+                )
+                p1, p2 = st.columns(2)
+                with p1:
+                    st.markdown("**Technologies**")
+                    techs = parsed.get("technologies", [])
+                    st.write(", ".join(techs) if techs else "None detected")
+                    st.markdown("**Core skills**")
+                    skills = parsed.get("skills", [])
+                    st.write(", ".join(skills) if skills else "None detected")
+                with p2:
+                    st.markdown("**Projects**")
+                    projects = parsed.get("projects", [])
+                    if projects:
+                        for pr in projects:
+                            st.markdown(f"- **{pr.get('name', 'Project')}**: {pr.get('summary', '')}")
+                    else:
+                        st.caption("None detected")
+                    st.markdown("**Experience**")
+                    exp = parsed.get("experience", [])
+                    if exp:
+                        for ex in exp:
+                            st.markdown(f"- **{ex.get('role', 'Role')}** {ex.get('organization', '')}")
+                    else:
+                        st.caption("None detected")
+
+            with st.container(border=True):
+                st.subheader("Tailored interview questions")
+                for idx, q in enumerate(cur.get("generated_questions", []), start=1):
+                    st.markdown(
+                        f"**{idx}.** {q['question']}  "
+                        f"`{q.get('topic', 'Resume')}` - `{q.get('difficulty', 'intermediate')}`"
+                    )
+
+    with tab_mock:
+        resumes = client.list_resumes()["resumes"]
+        with st.container(border=True):
+            mc1, mc2, mc3, mc4, mc5 = st.columns([1.4, 1.8, 1.4, 1, 1.5], vertical_alignment="bottom")
+            m_mode = mc1.selectbox(
+                "Mode",
+                ["subject", "resume"],
+                format_func=lambda m: m.capitalize(),
+                key="mock_mode",
+            )
+            m_subject = None
+            m_resume_id = None
+            if m_mode == "subject":
+                m_subject = mc2.selectbox("Subject", subjects, key="mock_subject")
+            elif resumes:
+                rm = {r["resume_id"]: r["filename"] for r in resumes}
+                m_resume_id = mc2.selectbox(
+                    "Resume",
+                    options=list(rm.keys()),
+                    format_func=lambda k: rm[k],
+                    key="mock_resume",
+                )
+            else:
+                mc2.text_input("Resume", value="No resume available", disabled=True, key="mock_no_res")
+
+            m_diff = mc3.selectbox(
+                "Difficulty",
+                DIFFICULTY_LEVELS,
+                index=1,
+                format_func=lambda d: d.capitalize(),
+                key="mock_diff",
+            )
+            m_count = mc4.number_input("Questions", 1, 8, 3, key="mock_count")
+            with mc5:
+                if st.button(
+                    "Start session",
+                    type="primary",
+                    disabled=(m_mode == "resume" and not m_resume_id),
+                    width="stretch",
+                    key="mock_start_btn",
+                ):
+                    try:
+                        interview = client.start_mock_interview(
+                            mode=m_mode,
+                            subject=m_subject,
+                            resume_id=m_resume_id,
+                            difficulty=m_diff,
+                            num_questions=int(m_count),
+                        )
+                        st.session_state["active_interview_id"] = interview["interview_id"]
+                        st.rerun()
+                    except Exception as exc:
+                        st.error(str(exc), icon=":material/error:")
+
+        active_iid = st.session_state["active_interview_id"]
+        if active_iid:
+            try:
+                iv = client.get_mock_interview(active_iid)
+            except Exception:
+                iv = None
+                st.session_state["active_interview_id"] = None
+
+            if iv:
+                st.space("small")
+                st.caption(
+                    f"Session `{iv['interview_id']}`  |  Mode: {iv['mode']}  |  Status: {iv['status']}"
+                )
+                for turn in iv["turns"]:
+                    status_text = (
+                        f"Score {turn['overall_score']}/10"
+                        if turn["overall_score"] is not None
+                        else "Pending"
+                    )
+                    with st.expander(
+                        f"Question {turn['question_index'] + 1} - {turn['topic']} "
+                        f"({turn['difficulty']})  |  {status_text}",
+                        expanded=(turn["user_answer"] is None),
+                    ):
+                        st.markdown(f"**{turn['question_text']}**")
+                        if turn["user_answer"] is None:
+                            ans = st.text_area(
+                                "Your answer",
+                                key=f"ans_{turn['turn_id']}",
+                                height=130,
+                                placeholder="Structure: definition, mechanism, example, and trade-offs.",
+                            )
+                            if st.button(
+                                "Submit and evaluate",
+                                type="primary",
+                                key=f"sub_{turn['turn_id']}",
+                            ):
+                                if ans.strip():
+                                    with st.spinner("Evaluating answer..."):
+                                        try:
+                                            client.submit_mock_answer(
+                                                interview_id=iv["interview_id"],
+                                                turn_id=turn["turn_id"],
+                                                user_answer=ans,
+                                            )
+                                            st.rerun()
+                                        except Exception as exc:
+                                            st.error(str(exc), icon=":material/error:")
+                                else:
+                                    st.warning("Enter an answer before submitting.")
+                        else:
+                            st.write(f"**Your answer:** {turn['user_answer']}")
+                            s1, s2, s3, s4 = st.columns(4)
+                            s1.metric("Overall", f"{turn['overall_score']}/10", border=True)
+                            s2.metric("Correctness", f"{turn['correctness_score']}/10", border=True)
+                            s3.metric("Completeness", f"{turn['completeness_score']}/10", border=True)
+                            s4.metric("Clarity", f"{turn['clarity_score']}/10", border=True)
+                            st.write(turn["feedback"])
+                            if turn.get("strengths"):
+                                st.success("Strengths: " + " | ".join(turn["strengths"]))
+                            if turn.get("gaps"):
+                                st.warning("Gaps: " + " | ".join(turn["gaps"]))
+                            if turn.get("ideal_answer_hint"):
+                                st.caption(f"Ideal answer outline: {turn['ideal_answer_hint']}")
+
+                if iv["status"] == "completed":
+                    with st.container(border=True):
+                        st.success(
+                            f"Overall score: {iv['overall_score']}/10 "
+                            f"(Correctness {iv['correctness_avg']}, "
+                            f"Completeness {iv['completeness_avg']}, "
+                            f"Clarity {iv['clarity_avg']})",
+                            title="Interview completed",
+                            icon=":material/check_circle:",
+                        )
+                        if iv.get("weak_areas"):
+                            st.warning("Weak areas: " + ", ".join(iv["weak_areas"]))
+                        st.markdown("**Recommended next steps**")
+                        for rec in iv.get("recommendations", []):
+                            st.markdown(f"- {rec}")
+
+    with tab_prog:
+        prog = client.mock_progress()
+        p1, p2, p3 = st.columns(3)
+        p1.metric("Total sessions", prog["total_interviews"], border=True, height="stretch")
+        p2.metric("Completed sessions", prog["completed_interviews"], border=True, height="stretch")
+        p3.metric("Average score", f"{prog['average_overall_score']} / 10", border=True, height="stretch")
+
+        if prog["trend"]:
+            df_trend = pd.DataFrame(prog["trend"])
+            with st.container(border=True):
+                st.subheader("Score progression over time")
+                st.line_chart(
+                    df_trend.set_index("created_at")[
+                        ["overall_score", "correctness_avg", "completeness_avg", "clarity_avg"]
+                    ],
+                    height=260,
+                    alt="Mock interview scores across sessions for overall, correctness, completeness, and clarity",
+                )
+                st.dataframe(
+                    df_trend,
+                    hide_index=True,
+                    width="stretch",
+                    alt="Completed mock interview history with rubric average scores",
+                )
+        else:
+            st.caption("No completed mock interviews recorded yet.")
+
+# ------------------------------------------------------------------------------
+# Evaluation
+# ------------------------------------------------------------------------------
+elif page == "Evaluation":
+    page_header(
+        "Evaluation",
+        "Benchmark Precision@K, Recall@K, MRR, latency, faithfulness, and answer relevancy across retrieval modes.",
+    )
+
+    with st.container(border=True):
+        c1, c2 = st.columns([3.5, 1], vertical_alignment="bottom")
+        run_name = c1.text_input("Benchmark name", value="Vector vs hybrid comparison", key="eval_name")
+        eval_k = c2.number_input("Top-K", 1, 10, 5, key="eval_k")
+        selected_modes = st.pills(
+            "Retrieval modes to compare",
+            options=["vector_only", "bm25_only", "hybrid_rrf", "hybrid_rrf_rerank"],
+            default=["vector_only", "bm25_only", "hybrid_rrf", "hybrid_rrf_rerank"],
+            selection_mode="multi",
+            format_func=lambda m: SHORT_MODE_LABELS[m],
+            key="eval_modes",
+        )
+        o1, o2, o3 = st.columns([2, 2.5, 1.3], vertical_alignment="bottom")
+        inc_rag = o1.checkbox("Include faithfulness and answer relevancy", value=True, key="eval_inc_rag")
+        use_ragas = o2.checkbox(
+            "Use RAGAS library (requires requirements-eval.txt and GROQ_API_KEY)",
+            value=False,
+            key="eval_use_ragas",
+        )
+        run_eval_btn = o3.button(
+            "Run benchmark",
+            type="primary",
+            icon=":material/play_arrow:",
+            disabled=not selected_modes,
+            width="stretch",
+            key="eval_run_btn",
+        )
+
+        if run_eval_btn:
+            with st.spinner("Running retrieval and generation benchmark..."):
+                try:
+                    res = client.run_evaluation(
+                        name=run_name,
+                        top_k=int(eval_k),
+                        modes=list(selected_modes),
+                        include_rag_quality=inc_rag,
+                        use_ragas=use_ragas,
+                    )
+                    st.success(f"Completed evaluation run `{res['run_id']}`.")
+                    st.rerun()
+                except Exception as exc:
+                    st.error(str(exc), icon=":material/error:")
+
+    runs = client.list_evaluation_runs()["runs"]
+    if not runs:
+        st.caption("No benchmark runs saved yet. Click Run benchmark above to create your first comparison.")
+    else:
+        run_map = {
+            r["run_id"]: f"{r['name']} (Top-{r['top_k']}) - {r['created_at'][:19]}"
+            for r in runs
+        }
+        sel_run_id = st.selectbox(
+            "Saved benchmark runs",
+            list(run_map.keys()),
+            format_func=lambda k: run_map[k],
+            key="eval_run_select",
+        )
+        run = next(r for r in runs if r["run_id"] == sel_run_id)
+
+        rows = [
+            {
+                "Mode": SHORT_MODE_LABELS.get(mode, mode),
+                "Cases": vals["evaluated_cases"],
+                "Precision@K": vals["precision_at_k"],
+                "Recall@K": vals["recall_at_k"],
+                "MRR": vals["mrr"],
+                "Faithfulness": vals.get("faithfulness"),
+                "Answer relevancy": vals.get("answer_relevancy"),
+                "Avg latency (ms)": vals["latency"]["avg_ms"],
+                "P95 latency (ms)": vals["latency"]["p95_ms"],
+            }
+            for mode, vals in run["summary"].items()
+        ]
+        df_sum = pd.DataFrame(rows)
+        with st.container(border=True):
+            st.subheader("Summary metrics")
+            st.dataframe(
+                df_sum,
+                hide_index=True,
+                width="stretch",
+                alt="Benchmark summary metrics comparing retrieval modes on accuracy, faithfulness, and latency",
+            )
+
+        ch1, ch2 = st.columns(2, gap="medium")
+        with ch1:
+            with st.container(border=True, height="stretch"):
+                st.subheader("Retrieval quality")
+                st.bar_chart(
+                    df_sum.set_index("Mode")[["Precision@K", "Recall@K", "MRR"]],
+                    height=260,
+                    alt="Precision@K, Recall@K, and MRR comparison across retrieval modes",
+                )
+        with ch2:
+            with st.container(border=True, height="stretch"):
+                st.subheader("Latency comparison (ms)")
+                st.bar_chart(
+                    df_sum.set_index("Mode")[["Avg latency (ms)", "P95 latency (ms)"]],
+                    height=260,
+                    alt="Average and P95 retrieval latency in milliseconds across retrieval modes",
+                )
+
+        with st.expander("Per-query results", icon=":material/table_rows:"):
+            st.dataframe(
+                pd.DataFrame(run["details"]),
+                hide_index=True,
+                width="stretch",
+                alt="Per-query retrieval and quality metrics from the selected benchmark run",
+            )
