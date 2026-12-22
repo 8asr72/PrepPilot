@@ -232,30 +232,65 @@ class StudyAssistant:
         if not doc:
             raise KeyError(f"Document not found: {doc_id}")
 
-        path = Path(doc["file_path"])
-        if path.exists():
-            full_text = extract_plain_text(path)
-        else:
-            chunks = self.store.get_all_chunks(doc_ids=[doc_id])
+        chunks = self.store.get_all_chunks(doc_ids=[doc_id])
+        if chunks:
+            # Prefer stored chunks so vision-transcribed PDFs/images are summarized without re-OCR.
             full_text = "\n\n".join(c["text"] for c in chunks)
+        else:
+            path = Path(doc["file_path"])
+            full_text = extract_plain_text(path) if path.exists() else ""
 
         if self.llm.is_configured:
             try:
-                resp = self.llm.generate(
-                    prompt=prompts.build_summary_prompt(
-                        filename=doc["filename"],
-                        subject=doc["subject"],
-                        text=full_text,
-                    ),
-                    max_tokens=1400,
-                )
+                if len(full_text) <= 12000:
+                    resp = self.llm.generate(
+                        prompt=prompts.build_summary_prompt(
+                            filename=doc["filename"],
+                            subject=doc["subject"],
+                            text=full_text,
+                        ),
+                        max_tokens=2500,
+                    )
+                    summary_text = resp.text
+                    provider = resp.provider
+                else:
+                    # Map-reduce summarization covers long 30-100+ page documents end-to-end.
+                    section_size = 10000
+                    sections = [
+                        full_text[i : i + section_size]
+                        for i in range(0, len(full_text), section_size)
+                    ][:12]
+                    partials: list[str] = []
+                    for idx, sec in enumerate(sections, start=1):
+                        sec_resp = self.llm.generate(
+                            prompt=(
+                                f"Summarize section {idx}/{len(sections)} of '{doc['filename']}' "
+                                f"(Subject: {doc['subject']}) concisely, preserving key definitions, "
+                                f"formulas, algorithms, and interview takeaways. Stay faithful only to the text.\n\n"
+                                f"{sec}"
+                            ),
+                            max_tokens=900,
+                        )
+                        partials.append(f"Section {idx}:\n{sec_resp.text}")
+                    merged_notes = "\n\n".join(partials)
+                    final_resp = self.llm.generate(
+                        prompt=prompts.build_summary_prompt(
+                            filename=doc["filename"],
+                            subject=doc["subject"],
+                            text=merged_notes,
+                        ),
+                        max_tokens=2800,
+                    )
+                    summary_text = final_resp.text
+                    provider = f"{final_resp.provider}_map_reduce"
+
                 return {
                     "doc_id": doc_id,
                     "filename": doc["filename"],
                     "subject": doc["subject"],
                     "page_count": doc["page_count"],
-                    "provider": resp.provider,
-                    "summary": resp.text,
+                    "provider": provider,
+                    "summary": summary_text,
                 }
             except Exception as exc:
                 logger.warning("Groq summary failed; using extractive summary: %s", exc)

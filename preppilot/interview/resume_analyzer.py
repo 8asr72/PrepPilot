@@ -10,7 +10,7 @@ from typing import Any
 
 from preppilot.config import Settings
 from preppilot.db.sqlite_store import SQLiteStore
-from preppilot.ingestion.pdf_extractor import extract_plain_text
+from preppilot.ingestion.pdf_extractor import clean_text, extract_plain_text
 from preppilot.llm import prompts
 from preppilot.llm.groq_client import GroqLLMClient
 
@@ -21,19 +21,61 @@ ALLOWED_RESUME_EXTENSIONS = {".pdf", ".docx", ".txt", ".md"}
 KNOWN_TECHNOLOGIES: tuple[str, ...] = (
     "Python", "Java", "C++", "C#", "C", "JavaScript", "TypeScript", "Go", "Rust",
     "SQL", "MySQL", "PostgreSQL", "SQLite", "MongoDB", "Redis", "Oracle",
+    "Oracle Cloud Infrastructure", "MySQL Workbench", "Jupyter Notebook",
     "FastAPI", "Flask", "Django", "Spring Boot", "Node.js", "Express", "React", "Next.js", "Angular",
     "Streamlit", "Docker", "Kubernetes", "AWS", "Azure", "GCP", "Linux", "Git", "GitHub Actions",
     "PyTorch", "TensorFlow", "Scikit-learn", "Pandas", "NumPy", "FAISS", "LangChain",
-    "Sentence Transformers", "HuggingFace", "NLP", "RAG", "DBMS", "REST API", "GraphQL",
+    "Sentence Transformers", "HuggingFace", "DistilBERT", "TF-IDF", "Logistic Regression",
+    "LSTM", "CNN", "RNN", "Transformers", "LLMs", "NLP", "RAG", "DBMS", "REST API", "GraphQL",
     "Kafka", "RabbitMQ", "HTML", "CSS", "Tailwind", "PyMuPDF", "BM25",
+    "Chrome Extension", "DOM Manipulation",
 )
 
+# Alternate spellings normalized into canonical technology labels
+TECH_ALIASES: dict[str, str] = {
+    "fast api": "FastAPI",
+    "large language models": "LLMs",
+    "llm": "LLMs",
+}
+
 CORE_SKILLS: tuple[str, ...] = (
-    "Data Structures", "Algorithms", "OOP", "Object-Oriented Programming",
-    "System Design", "Database Design", "Operating Systems", "Computer Networks",
-    "Machine Learning", "Deep Learning", "Natural Language Processing",
-    "Unit Testing", "CI/CD", "Agile", "Problem Solving", "Debugging",
-    "API Development", "Cloud Computing", "Microservices", "Multithreading",
+    "Data Structures", "Algorithms", "DSA", "OOP", "OOPS", "Object-Oriented Programming",
+    "System Design", "Database Design", "Operating System", "Operating Systems",
+    "Computer Networks", "Time and Space Complexity", "Data Analysis",
+    "Data Preprocessing", "Exploratory Data Analysis", "Model Evaluation",
+    "Regression", "Classification", "Artificial Intelligence", "Generative AI",
+    "Prompt Engineering", "Machine Learning", "Deep Learning", "Natural Language Processing",
+    "Event-Driven Architecture", "Unit Testing", "CI/CD", "Agile", "Problem Solving",
+    "Debugging", "API Development", "Cloud Computing", "Microservices", "Multithreading",
+)
+
+_NON_NAME_HEADINGS = (
+    "career objective",
+    "objective",
+    "summary",
+    "professional summary",
+    "profile",
+    "about",
+    "about me",
+    "education",
+    "education qualifications",
+    "educational qualifications",
+    "technical skills",
+    "skills",
+    "projects",
+    "technical projects",
+    "experience",
+    "work experience",
+    "certifications",
+    "achievements",
+    "resume",
+    "curriculum vitae",
+)
+
+_BULLET_PREFIX_RE = re.compile(r"^(?:[-*•▪◦●■\uf0b7\uf0a7\uf0d8])\s*")
+_EDU_HEADER_RE = re.compile(
+    r"(s\.?\s*no|qualification|institute|board\s*/|gpa\s*/\s*percentage|^university$)",
+    re.IGNORECASE,
 )
 
 
@@ -42,96 +84,212 @@ def _sanitize_name(name: str) -> str:
     return re.sub(r"[^A-Za-z0-9._-]+", "_", base).strip("._") or "resume.pdf"
 
 
-def _heuristic_extract_resume(text: str) -> tuple[dict[str, Any], list[dict[str, Any]]]:
-    """Deterministic regex/section-based fallback extractor when Groq API is offline."""
-    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
-    candidate_name = ""
-    if lines:
-        first = lines[0]
-        if len(first.split()) <= 5 and "@" not in first and not any(ch.isdigit() for ch in first):
-            candidate_name = first
+def _detect_section(line: str) -> str | None:
+    norm = re.sub(r"[:\s-]+$", "", line.strip()).lower()
+    if len(norm) > 48:
+        return None
+    if re.match(r"^(education|educational qualifications|education qualifications|academic background|academic qualifications)$", norm):
+        return "education"
+    if re.match(r"^(projects|technical projects|academic projects|personal projects|key projects|major projects|selected projects|software projects)$", norm):
+        return "projects"
+    if re.match(r"^(experience|work experience|internships|internship experience|employment|professional experience)$", norm):
+        return "experience"
+    if re.match(r"^(certifications|certificates|licenses|licenses and certifications|courses and certifications)$", norm):
+        return "certifications"
+    if re.match(r"^(achievements|academic achievements|honors|awards|accomplishments|honors and awards)$", norm):
+        return "achievements"
+    if re.match(r"^(career objective|objective|summary|professional summary|profile|skills|technical skills|strengths|hobbies|declaration|publications|languages|co-curricular|extra-curricular|interests)$", norm):
+        return "other"
+    return None
 
+
+def _match_techs(text: str) -> list[str]:
     lower = text.lower()
-    found_techs: list[str] = []
+    found: list[str] = []
+    seen: set[str] = set()
     for tech in KNOWN_TECHNOLOGIES:
         pattern = rf"(?<![A-Za-z0-9]){re.escape(tech.lower())}(?![A-Za-z0-9])"
-        if re.search(pattern, lower):
-            found_techs.append(tech)
+        if re.search(pattern, lower) and tech not in seen:
+            found.append(tech)
+            seen.add(tech)
+    for alias, canonical in TECH_ALIASES.items():
+        pattern = rf"(?<![A-Za-z0-9]){re.escape(alias)}(?![A-Za-z0-9])"
+        if re.search(pattern, lower) and canonical not in seen:
+            found.append(canonical)
+            seen.add(canonical)
+    return found
 
+
+def _extract_candidate_name(lines: list[str]) -> str:
+    if not lines:
+        return ""
+    first = lines[0].strip()
+    low = re.sub(r"[:\s-]+$", "", first).lower()
+    if low in _NON_NAME_HEADINGS or _detect_section(first) is not None:
+        return ""
+    if 1 <= len(first.split()) <= 5 and "@" not in first and not any(ch.isdigit() for ch in first):
+        return first
+    return ""
+
+
+def _parse_bullets(lines: list[str]) -> list[str]:
+    items: list[str] = []
+    for raw in lines:
+        ln = raw.strip()
+        if not ln:
+            continue
+        if _BULLET_PREFIX_RE.match(ln):
+            body = _BULLET_PREFIX_RE.sub("", ln).strip()
+            if body:
+                items.append(body)
+        elif items:
+            # Join wrapped continuation lines cleanly
+            items[-1] = (items[-1] + " " + ln).strip()
+        elif not re.match(r"^(academic|co-curricular|extra-curricular):?$", ln, re.IGNORECASE):
+            items.append(ln)
+    return items
+
+
+def _parse_projects(lines: list[str], known_techs: list[str]) -> list[dict[str, Any]]:
+    projects: list[dict[str, Any]] = []
+    in_bullet = False
+    for raw in lines:
+        ln = raw.strip()
+        if not ln:
+            continue
+        if _BULLET_PREFIX_RE.match(ln):
+            body = _BULLET_PREFIX_RE.sub("", ln).strip()
+            if projects and body:
+                projects[-1]["summary"] = (projects[-1]["summary"] + " " + body).strip()
+            in_bullet = True
+            continue
+        # Continuation line of a wrapped bullet (starts lowercase, punctuation, or immediately follows non-terminal bullet)
+        if projects and in_bullet and (
+            ln[0].islower()
+            or not projects[-1]["summary"].endswith((".", "!", "?"))
+            or len(ln.split()) > 10
+        ):
+            projects[-1]["summary"] = (projects[-1]["summary"] + " " + ln).strip()
+            continue
+        if len(ln) <= 105:
+            projects.append({"name": ln, "summary": "", "tech_stack": []})
+            in_bullet = False
+        elif projects:
+            projects[-1]["summary"] = (projects[-1]["summary"] + " " + ln).strip()
+
+    for proj in projects:
+        combined = f"{proj['name']} {proj['summary']}"
+        proj["tech_stack"] = [t for t in _match_techs(combined) if t in known_techs or True]
+    return projects[:8]
+
+
+def _parse_experience(lines: list[str]) -> list[dict[str, Any]]:
+    experience: list[dict[str, Any]] = []
+    in_bullet = False
+    for raw in lines:
+        ln = raw.strip()
+        if not ln:
+            continue
+        if _BULLET_PREFIX_RE.match(ln):
+            body = _BULLET_PREFIX_RE.sub("", ln).strip()
+            if experience and body:
+                experience[-1]["highlights"].append(body)
+            in_bullet = True
+            continue
+        if experience and in_bullet and (
+            ln[0].islower()
+            or (
+                experience[-1]["highlights"]
+                and not experience[-1]["highlights"][-1].endswith((".", "!", "?"))
+            )
+        ):
+            if experience[-1]["highlights"]:
+                experience[-1]["highlights"][-1] = (
+                    experience[-1]["highlights"][-1] + " " + ln
+                ).strip()
+            continue
+        if len(ln) <= 105:
+            experience.append({"role": ln, "organization": "", "highlights": []})
+            in_bullet = False
+        elif experience:
+            experience[-1]["highlights"].append(ln)
+    return experience[:6]
+
+
+def _parse_education(lines: list[str]) -> str:
+    filtered = [ln for ln in lines if not _EDU_HEADER_RE.search(ln)]
+    merged: list[str] = []
+    for ln in filtered:
+        # Join wrapped degree rows when a line does not start with a row index or degree token
+        if merged and not re.match(r"^(\d+\s|b\.?\s*tech|b\.?e\b|m\.?\s*tech|m\.?sc|b\.?sc|intermediate|ssc|10th|12th)", ln, re.IGNORECASE):
+            merged[-1] = (merged[-1] + " " + ln).strip()
+        else:
+            merged.append(ln.strip())
+    return " | ".join(merged[:3])
+
+
+def _heuristic_extract_resume(
+    text: str, *, extraction_error: str | None = None
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """Deterministic regex/section-based fallback extractor when Groq API is offline or fails."""
+    normalized_text = clean_text(text)
+    lines = [ln.strip() for ln in normalized_text.splitlines() if ln.strip()]
+    candidate_name = _extract_candidate_name(lines)
+
+    found_techs = _match_techs(normalized_text)
+    lower = normalized_text.lower()
     found_skills: list[str] = []
+    seen_skills: set[str] = set()
     for sk in CORE_SKILLS:
-        if sk.lower() in lower:
-            found_skills.append(sk)
+        pattern = rf"(?<![A-Za-z0-9]){re.escape(sk.lower())}(?![A-Za-z0-9])"
+        if re.search(pattern, lower):
+            canon = "OOP" if sk == "OOPS" else ("Operating Systems" if sk == "Operating System" else sk)
+            if canon not in seen_skills:
+                found_skills.append(canon)
+                seen_skills.add(canon)
 
-    # Extract simple section blocks
     sections: dict[str, list[str]] = {
         "education": [],
         "projects": [],
         "experience": [],
+        "certifications": [],
+        "achievements": [],
     }
     current: str | None = None
     for ln in lines:
-        ln_low = ln.lower().strip(": -")
-        if re.match(r"^(education|academic)", ln_low) and len(ln) < 40:
-            current = "education"
-            continue
-        if re.match(r"^(projects|academic projects|personal projects|key projects)", ln_low) and len(ln) < 45:
-            current = "projects"
-            continue
-        if re.match(r"^(experience|work experience|internships|employment)", ln_low) and len(ln) < 45:
-            current = "experience"
-            continue
-        if re.match(r"^(skills|technical skills|certifications|achievements|publications|summary|objective)", ln_low) and len(ln) < 45:
-            current = None
+        detected = _detect_section(ln)
+        if detected is not None:
+            current = None if detected == "other" else detected
             continue
         if current:
             sections[current].append(ln)
 
-    projects: list[dict[str, Any]] = []
-    for ln in sections["projects"]:
-        if ln.startswith(("-", "*")):
-            if projects:
-                projects[-1]["summary"] = (projects[-1]["summary"] + " " + ln.lstrip("-* ")).strip()
-            continue
-        if len(ln) <= 90:
-            stack = [t for t in found_techs if re.search(rf"(?<![A-Za-z0-9]){re.escape(t.lower())}(?![A-Za-z0-9])", ln.lower())]
-            projects.append({"name": ln, "summary": "", "tech_stack": stack})
-        elif projects:
-            projects[-1]["summary"] = (projects[-1]["summary"] + " " + ln).strip()
+    projects = _parse_projects(sections["projects"], found_techs)
+    experience = _parse_experience(sections["experience"])
+    certifications = _parse_bullets(sections["certifications"])
+    achievements = _parse_bullets(sections["achievements"])
+    education = _parse_education(sections["education"])
 
-    experience: list[dict[str, Any]] = []
-    for ln in sections["experience"]:
-        if ln.startswith(("-", "*")):
-            if experience:
-                experience[-1]["highlights"].append(ln.lstrip("-* ").strip())
-            continue
-        if len(ln) <= 100:
-            experience.append({"role": ln, "organization": "", "highlights": []})
-        elif experience:
-            experience[-1]["highlights"].append(ln)
+    # Promote internship items written under Certifications into Experience as well
+    for cert in certifications:
+        if "intern" in cert.lower() and not any(cert[:30].lower() in e["role"].lower() for e in experience):
+            experience.append({"role": cert, "organization": "", "highlights": []})
 
-    education = " | ".join(sections["education"][:2])
-
-    parsed = {
+    parsed: dict[str, Any] = {
         "candidate_name": candidate_name,
         "education": education,
         "skills": found_skills or found_techs[:8],
         "technologies": found_techs,
-        "projects": projects[:6],
-        "experience": experience[:5],
+        "projects": projects,
+        "experience": experience,
+        "certifications": certifications[:8],
+        "achievements": achievements[:8],
         "extraction_provider": "offline_heuristic",
     }
+    if extraction_error:
+        parsed["extraction_error"] = extraction_error
 
     questions: list[dict[str, Any]] = []
-    for tech in found_techs[:4]:
-        questions.append(
-            {
-                "question": f"You listed {tech} on your resume. Explain a core internal concept of {tech} and how you applied it in a project.",
-                "topic": tech,
-                "difficulty": "intermediate",
-                "rationale": f"Evaluates depth on claimed technology: {tech}.",
-            }
-        )
     for proj in projects[:2]:
         name = proj["name"]
         questions.append(
@@ -145,10 +303,19 @@ def _heuristic_extract_resume(text: str) -> tuple[dict[str, Any], list[dict[str,
     for exp in experience[:1]:
         questions.append(
             {
-                "question": f"In your role '{exp['role']}', describe one measurable technical improvement you delivered and how you validated it.",
+                "question": f"Regarding '{exp['role'][:90]}', describe one technical problem you solved and how you validated your solution.",
                 "topic": "Experience",
                 "difficulty": "advanced",
                 "rationale": "Assesses real-world engineering impact and verification discipline.",
+            }
+        )
+    for tech in found_techs[:5]:
+        questions.append(
+            {
+                "question": f"You listed {tech} on your resume. Explain a core internal concept of {tech} and how you applied it in a project.",
+                "topic": tech,
+                "difficulty": "intermediate",
+                "rationale": f"Evaluates depth on claimed technology: {tech}.",
             }
         )
     if not questions:
@@ -177,6 +344,30 @@ class ResumeAnalyzer:
         self.store = store
         self.llm = llm
 
+    def _run_extraction(self, raw_text: str) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+        extraction_error: str | None = None
+        if self.llm.is_configured:
+            try:
+                data, resp = self.llm.generate_json(
+                    prompt=prompts.build_resume_extraction_prompt(raw_text),
+                    max_tokens=3500,
+                )
+                if data:
+                    questions = [
+                        q
+                        for q in data.pop("resume_questions", [])
+                        if isinstance(q, dict) and q.get("question")
+                    ]
+                    data.setdefault("certifications", [])
+                    data.setdefault("achievements", [])
+                    data["extraction_provider"] = resp.provider
+                    return data, questions
+                extraction_error = "Groq returned an empty or non-JSON response."
+            except Exception as exc:
+                extraction_error = str(exc)
+                logger.warning("Groq resume extraction failed; using heuristic: %s", exc)
+        return _heuristic_extract_resume(raw_text, extraction_error=extraction_error)
+
     def analyze_bytes(self, *, filename: str, content: bytes) -> dict[str, Any]:
         if not content:
             raise ValueError("Uploaded resume is empty.")
@@ -192,31 +383,20 @@ class ResumeAnalyzer:
         saved_path.write_bytes(content)
 
         try:
-            raw_text = extract_plain_text(saved_path)
+            transcriber = (
+                (
+                    lambda img_bytes, mime, hint: self.llm.transcribe_image(
+                        img_bytes, mime_type=mime, context_hint=hint
+                    ).text
+                )
+                if self.llm.is_configured
+                else None
+            )
+            raw_text = extract_plain_text(saved_path, vision_transcriber=transcriber)
             if not raw_text:
                 raise ValueError("Could not extract readable text from resume.")
 
-            parsed: dict[str, Any] | None = None
-            questions: list[dict[str, Any]] = []
-
-            if self.llm.is_configured:
-                try:
-                    data, resp = self.llm.generate_json(
-                        prompt=prompts.build_resume_extraction_prompt(raw_text),
-                        max_tokens=1600,
-                    )
-                    if data:
-                        questions = [
-                            q for q in data.pop("resume_questions", []) if isinstance(q, dict) and q.get("question")
-                        ]
-                        data["extraction_provider"] = resp.provider
-                        parsed = data
-                except Exception as exc:
-                    logger.warning("Groq resume extraction failed; using heuristic: %s", exc)
-
-            if parsed is None:
-                parsed, questions = _heuristic_extract_resume(raw_text)
-
+            parsed, questions = self._run_extraction(raw_text)
             return self.store.create_resume(
                 resume_id=resume_id,
                 filename=safe_name,
@@ -229,3 +409,34 @@ class ResumeAnalyzer:
             if saved_path.exists():
                 saved_path.unlink(missing_ok=True)
             raise
+
+    def reanalyze_resume(self, resume_id: str) -> dict[str, Any]:
+        """Re-extract and re-analyze an already uploaded resume using the current LLM/parser."""
+        existing = self.store.get_resume(resume_id)
+        if not existing:
+            raise KeyError(f"Resume not found: {resume_id}")
+
+        path = Path(existing["file_path"])
+        transcriber = (
+            (
+                lambda img_bytes, mime, hint: self.llm.transcribe_image(
+                    img_bytes, mime_type=mime, context_hint=hint
+                ).text
+            )
+            if self.llm.is_configured
+            else None
+        )
+        raw_text = (
+            extract_plain_text(path, vision_transcriber=transcriber)
+            if path.exists()
+            else clean_text(existing["raw_text"])
+        )
+        parsed, questions = self._run_extraction(raw_text)
+        updated = self.store.update_resume(
+            resume_id=resume_id,
+            raw_text=raw_text,
+            parsed=parsed,
+            generated_questions=questions,
+        )
+        assert updated is not None
+        return updated

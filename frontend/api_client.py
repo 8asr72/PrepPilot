@@ -31,12 +31,20 @@ class PrepPilotClient:
         return self._request("GET", "/api/health")
 
     def update_config(
-        self, *, groq_api_key: str | None = None, groq_model: str | None = None
+        self,
+        *,
+        groq_api_key: str | None = None,
+        groq_model: str | None = None,
+        groq_vision_model: str | None = None,
     ) -> dict[str, Any]:
         return self._request(
             "POST",
             "/api/config",
-            json={"groq_api_key": groq_api_key, "groq_model": groq_model},
+            json={
+                "groq_api_key": groq_api_key,
+                "groq_model": groq_model,
+                "groq_vision_model": groq_vision_model,
+            },
         )
 
     def list_groq_models(self) -> dict[str, Any]:
@@ -56,18 +64,31 @@ class PrepPilotClient:
         chunking_strategy: str,
         chunk_size: int,
         chunk_overlap: int,
+        pdf_password: str = "",
     ) -> dict[str, Any]:
-        return self._request(
-            "POST",
-            "/api/documents/upload",
-            files={"file": (filename, content)},
-            data={
-                "subject": subject,
-                "chunking_strategy": chunking_strategy,
-                "chunk_size": str(chunk_size),
-                "chunk_overlap": str(chunk_overlap),
-            },
-        )
+        url = f"{self.base_url}/api/documents/upload"
+        form_data: dict[str, str] = {
+            "subject": subject,
+            "chunking_strategy": chunking_strategy,
+            "chunk_size": str(chunk_size),
+            "chunk_overlap": str(chunk_overlap),
+        }
+        if pdf_password.strip():
+            form_data["pdf_password"] = pdf_password.strip()
+        # Allow extra time for multi-page handwritten/scanned PDF vision, Office media, ZIP, or Whisper audio.
+        with httpx.Client(timeout=600.0) as client:
+            resp = client.post(
+                url,
+                files={"file": (filename, content)},
+                data=form_data,
+            )
+        if resp.status_code >= 400:
+            try:
+                detail = resp.json().get("detail", resp.text)
+            except Exception:
+                detail = resp.text
+            raise RuntimeError(f"API error ({resp.status_code}): {detail}")
+        return resp.json()
 
     def get_document_chunks(self, doc_id: str) -> dict[str, Any]:
         return self._request("GET", f"/api/documents/{doc_id}/chunks")
@@ -117,6 +138,23 @@ class PrepPilotClient:
     def delete_session(self, session_id: str) -> dict[str, Any]:
         return self._request("DELETE", f"/api/chat/sessions/{session_id}")
 
+    def get_suggestions(
+        self,
+        *,
+        query: str,
+        limit: int = 3,
+        use_llm_fallback: bool = False,
+    ) -> dict[str, Any]:
+        return self._request(
+            "GET",
+            "/api/chat/suggestions",
+            params={
+                "q": query,
+                "limit": limit,
+                "use_llm_fallback": str(use_llm_fallback).lower(),
+            },
+        )
+
     def ask(
         self,
         *,
@@ -126,6 +164,7 @@ class PrepPilotClient:
         mode: str,
         top_k: int,
         explanation_style: str,
+        allow_general_knowledge: bool = False,
     ) -> dict[str, Any]:
         return self._request(
             "POST",
@@ -137,6 +176,7 @@ class PrepPilotClient:
                 "mode": mode,
                 "top_k": top_k,
                 "explanation_style": explanation_style,
+                "allow_general_knowledge": allow_general_knowledge,
             },
         )
 
@@ -195,6 +235,9 @@ class PrepPilotClient:
 
     def seed_sample_resume(self) -> dict[str, Any]:
         return self._request("POST", "/api/resumes/seed-sample")
+
+    def reanalyze_resume(self, resume_id: str) -> dict[str, Any]:
+        return self._request("POST", f"/api/resumes/{resume_id}/reanalyze")
 
     def delete_resume(self, resume_id: str) -> dict[str, Any]:
         return self._request("DELETE", f"/api/resumes/{resume_id}")

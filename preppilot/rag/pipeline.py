@@ -160,7 +160,7 @@ class RAGPipeline:
         q_toks = set(tokenize_technical(query))
         c_toks = set(tokenize_technical(top.text))
         overlap = len(q_toks & c_toks) / max(1, len(q_toks))
-        return top.final_score >= 0.12 or overlap >= 0.20 or (top.vector_score or 0.0) >= 0.22
+        return top.final_score >= 0.22 or overlap >= 0.34 or (top.vector_score or 0.0) >= 0.28
 
     def _expand_short_chunks(self, chunks: list[RetrievedChunk]) -> list[RetrievedChunk]:
         """Expand short intro/heading chunks with the next chunk on the same page.
@@ -216,6 +216,7 @@ class RAGPipeline:
         mode: RetrievalMode = "hybrid_rrf_rerank",
         top_k: int | None = None,
         explanation_style: str = "concise",
+        allow_general_knowledge: bool = False,
         persist: bool = True,
     ) -> dict[str, Any]:
         """Execute a full conversational RAG turn and optionally persist it in SQLite."""
@@ -255,10 +256,44 @@ class RAGPipeline:
         provider = "abstention"
         model_name = "none"
         insufficient_context = not sufficient
+        source_mode = "notes"
 
         if not sufficient:
-            answer = ABSTENTION_MESSAGE
-            citations = [c.to_citation() for c in context_chunks[:2]]
+            if allow_general_knowledge and self.llm.is_configured:
+                try:
+                    gen_prompt = prompts.build_general_knowledge_prompt(
+                        question=question,
+                        history=history,
+                        explanation_style=explanation_style,
+                    )
+                    llm_resp = self.llm.generate(
+                        prompt=gen_prompt,
+                        system_prompt=prompts.SYSTEM_GENERAL_KNOWLEDGE,
+                    )
+                    answer = llm_resp.text
+                    llm_latency_ms = llm_resp.latency_ms
+                    provider = llm_resp.provider
+                    model_name = llm_resp.model
+                    citations = []
+                    source_mode = "general_ai"
+                except Exception as exc:
+                    logger.exception("Groq general knowledge fallback failed.")
+                    answer = (
+                        f"*Groq API error ({exc}).*\n\n" + ABSTENTION_MESSAGE
+                    )
+                    citations = [c.to_citation() for c in context_chunks[:2]]
+                    source_mode = "notes_missing"
+            elif allow_general_knowledge and not self.llm.is_configured:
+                answer = (
+                    "I could not find sufficient relevant information in your uploaded study materials, "
+                    "and general AI fallback requires a configured `GROQ_API_KEY` (set it in `.env` or Sidebar Settings)."
+                )
+                citations = [c.to_citation() for c in context_chunks[:2]]
+                source_mode = "notes_missing"
+            else:
+                answer = ABSTENTION_MESSAGE
+                citations = [c.to_citation() for c in context_chunks[:2]]
+                source_mode = "notes_missing"
         elif self.llm.is_configured:
             try:
                 prompt = prompts.build_rag_prompt(
@@ -302,6 +337,8 @@ class RAGPipeline:
         meta["provider"] = provider
         meta["model"] = model_name
         meta["insufficient_context"] = insufficient_context
+        meta["source_mode"] = source_mode
+        meta["allow_general_knowledge"] = allow_general_knowledge
         meta["rewritten_query"] = rewritten_query
 
         if persist and session_id:
@@ -327,6 +364,7 @@ class RAGPipeline:
             "answer": answer,
             "citations": citations,
             "insufficient_context": insufficient_context,
+            "source_mode": source_mode,
             "provider": provider,
             "model": model_name,
             "retrieval_meta": meta,

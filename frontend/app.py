@@ -15,6 +15,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from frontend.api_client import PrepPilotClient  # noqa: E402
+from frontend.search_bar import read_component_field, study_search_bar  # noqa: E402
 
 st.set_page_config(
     page_title="PrepPilot - Technical interview preparation",
@@ -56,6 +57,21 @@ def init_state() -> None:
     st.session_state.setdefault("groq_models", list(DEFAULT_GROQ_MODELS))
     st.session_state.setdefault("last_summary", None)
     st.session_state.setdefault("last_chunks_doc_id", None)
+    st.session_state.setdefault("chat_clear_seq", 0)
+    st.session_state.setdefault("chat_needs_app_rerun", False)
+    st.session_state.setdefault("pending_chat_prompt", None)
+    st.session_state.setdefault("last_ingest_feedback", None)
+
+
+def _handle_study_chat_submit() -> None:
+    submitted = read_component_field(
+        st.session_state.get("study_search_bar"), "submitted"
+    )
+    text = str(submitted or "").strip()
+    if text:
+        st.session_state["pending_chat_prompt"] = text
+        st.session_state["chat_clear_seq"] = st.session_state.get("chat_clear_seq", 0) + 1
+        st.session_state["chat_needs_app_rerun"] = True
 
 
 def get_client() -> PrepPilotClient:
@@ -213,6 +229,16 @@ with st.sidebar:
         )
         chosen_model = custom_model.strip() or g_model
 
+        current_vision = (
+            health["llm"].get("vision_model") if health else "qwen/qwen3.8-27b"
+        ) or "qwen/qwen3.8-27b"
+        vision_model = st.text_input(
+            "Groq vision model (scans/images)",
+            value=current_vision,
+            placeholder="qwen/qwen3.8-27b",
+            key="settings_vision_model",
+        )
+
         if st.button("Apply settings", type="primary", width="stretch", key="apply_settings_btn"):
             st.session_state["api_url"] = api_input.strip() or DEFAULT_API_URL
             active_client = get_client()
@@ -220,6 +246,7 @@ with st.sidebar:
                 active_client.update_config(
                     groq_api_key=g_key if g_key else None,
                     groq_model=chosen_model,
+                    groq_vision_model=vision_model.strip() or None,
                 )
                 models_resp = active_client.list_groq_models()
                 st.session_state["groq_models"] = models_resp.get("models", DEFAULT_GROQ_MODELS)
@@ -394,7 +421,9 @@ elif page == "Study chat":
         st.session_state["active_session_id"] = active_session
 
     with st.container(border=True):
-        c_sess, c_opts, c_new, c_del = st.columns([4, 2, 1.3, 1.1], vertical_alignment="bottom")
+        c_sess, c_opts, c_ai, c_new, c_del = st.columns(
+            [3.2, 1.9, 1.4, 1.2, 1.0], vertical_alignment="bottom"
+        )
         with c_sess:
             if session_options:
                 keys = list(session_options.keys())
@@ -432,6 +461,13 @@ elif page == "Study chat":
                     key="chat_style",
                 ) or "concise"
                 chat_top_k = st.number_input("Top-K passages", 1, 12, 5, key="chat_top_k")
+        with c_ai:
+            allow_general = st.toggle(
+                "General AI",
+                value=False,
+                help="Check uploaded notes first; use Groq general knowledge if notes do not cover the topic.",
+                key="chat_allow_general",
+            )
         with c_new:
             if st.button("New chat", icon=":material/add:", width="stretch", key="new_chat_btn"):
                 try:
@@ -458,7 +494,8 @@ elif page == "Study chat":
     st.caption(
         f"Active configuration: {SHORT_MODE_LABELS.get(chat_mode, chat_mode)}  |  "
         f"Subject: {chat_subject}  |  Style: {EXPLANATION_STYLES.get(chat_style, chat_style)}  |  "
-        f"Top-K: {int(chat_top_k)}"
+        f"Top-K: {int(chat_top_k)}  |  "
+        f"Source policy: {'Notes first + general AI fallback' if allow_general else 'Notes only'}"
     )
 
     if selected_id:
@@ -468,6 +505,27 @@ elif page == "Study chat":
             if m["role"] == "user":
                 prev_user_q = m["content"]
             with st.chat_message(m["role"]):
+                if m["role"] == "assistant":
+                    rm = m.get("retrieval_meta", {})
+                    s_mode = rm.get("source_mode")
+                    if s_mode == "general_ai":
+                        st.badge(
+                            "General AI knowledge - not from uploaded notes",
+                            color="blue",
+                            icon=":material/public:",
+                        )
+                    elif s_mode == "notes_missing":
+                        st.badge(
+                            "Not found in uploaded notes",
+                            color="orange",
+                            icon=":material/warning:",
+                        )
+                    elif s_mode == "notes":
+                        st.badge(
+                            "Grounded in notes",
+                            color="green",
+                            icon=":material/check_circle:",
+                        )
                 st.markdown(m["content"])
                 if m["role"] == "assistant":
                     rm = m.get("retrieval_meta", {})
@@ -488,12 +546,14 @@ elif page == "Study chat":
     else:
         with st.container(border=True):
             st.caption(
-                "Ask a question below to start a new session. Example prompts: "
-                "\"What is ACID in DBMS?\", \"Compare processes and threads\", "
-                "\"How does Java HashMap handle collisions?\""
+                "Type a question below to see history and predicted suggestions. Click a suggestion "
+                "to fill the box so you can edit it before sending."
             )
 
-    prompt = st.chat_input("Ask a technical interview question or follow up on the previous answer")
+    # Process any submitted prompt BEFORE mounting the bottom search bar fragment
+    # so the fragment can never trigger an infinite st.rerun(scope="app") loop.
+    prompt = st.session_state.get("pending_chat_prompt")
+    st.session_state["pending_chat_prompt"] = None
     if prompt:
         with st.chat_message("user"):
             st.markdown(prompt)
@@ -507,6 +567,7 @@ elif page == "Study chat":
                         mode=chat_mode,
                         top_k=int(chat_top_k),
                         explanation_style=chat_style,
+                        allow_general_knowledge=allow_general,
                     )
                     st.session_state["active_session_id"] = reply["session_id"]
                     st.markdown(reply["answer"])
@@ -514,6 +575,37 @@ elif page == "Study chat":
                     st.rerun()
                 except Exception as exc:
                     st.error(str(exc), icon=":material/error:")
+
+    @st.fragment
+    def render_study_search_bar() -> None:
+        if st.session_state.get("chat_needs_app_rerun"):
+            st.session_state["chat_needs_app_rerun"] = False
+            st.rerun(scope="app")
+
+        raw_query = read_component_field(
+            st.session_state.get("study_search_bar"), "query"
+        )
+        cleaned_q = str(raw_query or "").strip()
+        suggestions: list[dict[str, Any]] = []
+        sug_error = ""
+        if len(cleaned_q) >= 2:
+            try:
+                sug_resp = get_client().get_suggestions(query=cleaned_q, limit=3)
+                suggestions = sug_resp.get("suggestions", [])
+            except Exception as exc:
+                sug_error = str(exc)
+
+        study_search_bar(
+            placeholder="Type a question, e.g. explain python",
+            suggestions=suggestions,
+            error=sug_error,
+            clear_seq=st.session_state.get("chat_clear_seq", 0),
+            key="study_search_bar",
+            on_submitted_change=_handle_study_chat_submit,
+        )
+
+    with st.bottom:
+        render_study_search_bar()
 
 # ------------------------------------------------------------------------------
 # Knowledge base
@@ -528,11 +620,26 @@ elif page == "Knowledge base":
         st.subheader("Upload document")
         u1, u2 = st.columns([2, 1])
         uploaded = u1.file_uploader(
-            "Study file (PDF, DOCX, TXT, or MD)",
-            type=["pdf", "docx", "txt", "md"],
+            "Study file (PDF, Office, images, audio/video, ZIP, or data files)",
+            type=[
+                "pdf", "docx", "txt", "md", "csv", "tsv", "json", "html", "htm",
+                "pptx", "xlsx", "png", "jpg", "jpeg", "webp", "bmp", "tif", "tiff",
+                "mp3", "wav", "m4a", "ogg", "flac", "webm", "mp4", "zip",
+            ],
             key="kb_uploader",
         )
+        st.caption(
+            "Typed PDFs (including password-protected), Office docs/slides/sheets, and data files "
+            "extract locally. Scanned/handwritten PDFs, photos, and embedded Office images use the "
+            "configured Groq vision model. Audio/video files (up to 25 MB) use Groq Whisper. "
+            "ZIP bundles unpack supported files safely (up to 25 files, 50 MB uncompressed)."
+        )
         doc_subject = u2.selectbox("Subject", subjects, key="kb_subject")
+        pdf_password = u2.text_input(
+            "PDF password (only if encrypted)",
+            type="password",
+            key="kb_pdf_password",
+        )
 
         c1, c2, c3, c4 = st.columns([1.4, 1, 1.4, 1.2], vertical_alignment="bottom")
         strategy = c1.segmented_control(
@@ -571,21 +678,50 @@ elif page == "Knowledge base":
                         chunking_strategy=strategy,
                         chunk_size=int(chunk_size),
                         chunk_overlap=int(chunk_overlap),
+                        pdf_password=pdf_password,
                     )
                     if res.get("deduplicated"):
-                        st.warning(
-                            f"Already indexed as `{res['doc_id']}`; duplicate upload skipped.",
-                            icon=":material/warning:",
-                        )
+                        st.session_state["last_ingest_feedback"] = {
+                            "level": "warning",
+                            "message": f"Already indexed as `{res['doc_id']}`; duplicate upload skipped.",
+                            "errors": [],
+                        }
                     else:
-                        st.success(
-                            f"Indexed **{res['filename']}** ({res['page_count']} pages, "
-                            f"{res['chunk_count']} chunks using {res['chunking_strategy']} chunking).",
-                            icon=":material/check_circle:",
-                        )
+                        summary = res.get("extraction_summary") or {}
+                        detail_parts = []
+                        if summary.get("text_pages"):
+                            detail_parts.append(f"{summary['text_pages']} text")
+                        if summary.get("vision_pages"):
+                            detail_parts.append(f"{summary['vision_pages']} vision/OCR")
+                        if summary.get("hybrid_pages"):
+                            detail_parts.append(f"{summary['hybrid_pages']} mixed text+vision")
+                        if summary.get("audio_pages"):
+                            detail_parts.append(f"{summary['audio_pages']} audio/Whisper")
+                        extra = f" | Extraction: {', '.join(detail_parts)}" if detail_parts else ""
+                        st.session_state["last_ingest_feedback"] = {
+                            "level": "success",
+                            "message": (
+                                f"Indexed **{res['filename']}** ({res['page_count']} pages, "
+                                f"{res['chunk_count']} chunks using {res['chunking_strategy']} chunking{extra})."
+                            ),
+                            "errors": list(summary.get("vision_errors") or []),
+                        }
                     st.rerun()
                 except Exception as exc:
                     st.error(str(exc), icon=":material/error:")
+
+        fb = st.session_state.get("last_ingest_feedback")
+        if fb:
+            if fb["level"] == "success":
+                st.success(fb["message"], icon=":material/check_circle:")
+            else:
+                st.warning(fb["message"], icon=":material/warning:")
+            if fb.get("errors"):
+                st.warning(
+                    "Some pages could not be transcribed via vision: "
+                    + "; ".join(fb["errors"][:3]),
+                    icon=":material/warning:",
+                )
 
     st.space("small")
     with st.container(border=True):
@@ -897,20 +1033,58 @@ elif page == "Resume and mock interview":
             st.caption("Upload a resume or load the sample resume to inspect extracted details.")
         else:
             r_map = {r["resume_id"]: r["filename"] for r in resumes}
-            sel_res_id = st.selectbox(
+            rs1, rs2, rs3 = st.columns([3.6, 1.3, 1.1], vertical_alignment="bottom")
+            sel_res_id = rs1.selectbox(
                 "Analyzed resumes",
                 options=list(r_map.keys()),
                 format_func=lambda k: r_map[k],
                 key="res_select",
             )
+            with rs2:
+                if st.button(
+                    "Re-analyze",
+                    icon=":material/refresh:",
+                    width="stretch",
+                    key="res_reanalyze_btn",
+                ):
+                    with st.spinner("Re-analyzing resume with current parser and LLM..."):
+                        try:
+                            client.reanalyze_resume(sel_res_id)
+                            st.success("Resume re-analyzed.")
+                            st.rerun()
+                        except Exception as exc:
+                            st.error(str(exc), icon=":material/error:")
+            with rs3:
+                if st.button(
+                    "Delete",
+                    icon=":material/delete:",
+                    width="stretch",
+                    key="res_delete_btn",
+                ):
+                    try:
+                        client.delete_resume(sel_res_id)
+                        st.success("Resume deleted.")
+                        st.rerun()
+                    except Exception as exc:
+                        st.error(str(exc), icon=":material/error:")
+
             cur = next(r for r in resumes if r["resume_id"] == sel_res_id)
             parsed = cur["parsed"]
+            ext_provider = parsed.get("extraction_provider", "unknown")
+            if ext_provider == "offline_heuristic":
+                err_detail = parsed.get("extraction_error")
+                msg = (
+                    f"Groq extraction failed ({err_detail}). Showing local fallback extraction."
+                    if err_detail
+                    else "Extracted using local fallback parser. Click Re-analyze after configuring Groq API for richer LLM analysis."
+                )
+                st.warning(msg, icon=":material/warning:")
 
             with st.container(border=True):
                 st.subheader(parsed.get("candidate_name") or cur["filename"])
                 st.caption(
                     f"Education: {parsed.get('education') or 'Not specified'}  |  "
-                    f"Extractor: {parsed.get('extraction_provider', 'unknown')}"
+                    f"Extractor: {ext_provider}"
                 )
                 p1, p2 = st.columns(2)
                 with p1:
@@ -925,16 +1099,41 @@ elif page == "Resume and mock interview":
                     projects = parsed.get("projects", [])
                     if projects:
                         for pr in projects:
-                            st.markdown(f"- **{pr.get('name', 'Project')}**: {pr.get('summary', '')}")
+                            summary = pr.get("summary", "")
+                            st.markdown(
+                                f"- **{pr.get('name', 'Project')}**"
+                                + (f": {summary}" if summary else "")
+                            )
                     else:
                         st.caption("None detected")
-                    st.markdown("**Experience**")
+                    st.markdown("**Experience and internships**")
                     exp = parsed.get("experience", [])
                     if exp:
                         for ex in exp:
-                            st.markdown(f"- **{ex.get('role', 'Role')}** {ex.get('organization', '')}")
+                            org = f" - {ex['organization']}" if ex.get("organization") else ""
+                            st.markdown(f"- **{ex.get('role', 'Role')}**{org}")
                     else:
                         st.caption("None detected")
+
+                certs = parsed.get("certifications", [])
+                achs = parsed.get("achievements", [])
+                if certs or achs:
+                    st.space("small")
+                    e1, e2 = st.columns(2)
+                    with e1:
+                        st.markdown("**Certifications**")
+                        if certs:
+                            for ct in certs:
+                                st.markdown(f"- {ct}")
+                        else:
+                            st.caption("None detected")
+                    with e2:
+                        st.markdown("**Achievements**")
+                        if achs:
+                            for ac in achs:
+                                st.markdown(f"- {ac}")
+                        else:
+                            st.caption("None detected")
 
             with st.container(border=True):
                 st.subheader("Tailored interview questions")

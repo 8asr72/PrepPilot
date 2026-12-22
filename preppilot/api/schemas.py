@@ -14,6 +14,8 @@ ExplanationStyleLiteral = Literal["concise", "detailed", "step_by_step"]
 class RuntimeConfigUpdate(BaseModel):
     groq_api_key: str | None = None
     groq_model: str | None = None
+    groq_vision_model: str | None = None
+    groq_audio_model: str | None = None
 
 
 class SearchRequest(BaseModel):
@@ -37,6 +39,7 @@ class AskRequest(BaseModel):
     mode: RetrievalModeLiteral = "hybrid_rrf_rerank"
     top_k: int = Field(default=5, ge=1, le=20)
     explanation_style: ExplanationStyleLiteral = "concise"
+    allow_general_knowledge: bool = False
 
 
 class GenerateQuestionsRequest(BaseModel):

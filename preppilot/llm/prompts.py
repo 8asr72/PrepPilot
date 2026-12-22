@@ -12,6 +12,37 @@ Answer ONLY using the provided retrieved context passages. Follow these strict r
 4. Explain technical concepts clearly for campus placements and technical interviews using structured bullet points, examples, or step-by-step reasoning when supported by the context.
 5. Keep your tone encouraging, crisp, and accurate."""
 
+SYSTEM_GENERAL_KNOWLEDGE = """You are PrepPilot, an AI study and technical interview tutor.
+The student enabled 'Allow general AI knowledge' because their uploaded study materials did not contain sufficient coverage for this question.
+Follow these rules:
+1. Give an accurate, clear, well-structured answer suitable for exam and interview preparation.
+2. Do NOT fabricate [Source N] document citations or pretend the answer came from the student's PDFs.
+3. Briefly note at the top (in one plain sentence) that this answer comes from general AI knowledge rather than uploaded documents."""
+
+
+def build_general_knowledge_prompt(
+    *,
+    question: str,
+    history: list[dict[str, str]] | None = None,
+    explanation_style: str = "concise",
+) -> str:
+    style_instructions = {
+        "concise": "Give a clear, exam- and interview-ready answer using concise bullet points.",
+        "detailed": "Give a thorough explanation with concrete examples and key trade-offs.",
+        "step_by_step": "Break down the explanation step by step from fundamentals to a practical example.",
+    }
+    style_note = style_instructions.get(explanation_style, style_instructions["concise"])
+    history_block = ""
+    if history:
+        turns = [f"{m['role'].capitalize()}: {m['content'][:400]}" for m in history[-6:]]
+        history_block = "Recent Conversation Context:\n" + "\n".join(turns) + "\n\n"
+    return (
+        f"{history_block}"
+        f"Student Question: {question}\n\n"
+        f"Style Instruction: {style_note}\n"
+        "Remember: Do not invent [Source N] citations."
+    )
+
 
 def format_context_block(chunks: list[Any]) -> str:
     """Render retrieved chunks with [Source N] markers, document names, subjects, and page numbers."""
@@ -127,13 +158,20 @@ def build_related_topics_prompt(*, topic: str, context: str) -> str:
 def build_resume_extraction_prompt(resume_text: str) -> str:
     return (
         "Extract structured technical interview information from the following resume text. "
-        "Do NOT invent any skills or projects not present in the resume.\n"
+        "Do NOT invent any skills, names, projects, or experience not present in the resume.\n"
+        "Important extraction rules:\n"
+        "- If the candidate name is missing (for example, inside a header image), leave candidate_name as an empty string. Never use section titles like 'Career Objective' as the name.\n"
+        "- Skip table column headers (like 'S. No Qualification Institute Board Year GPA') and extract real degree rows.\n"
+        "- Extract projects under headings like 'Projects' or 'Technical Projects'.\n"
+        "- Treat internships mentioned under 'Certifications' or 'Experience' as experience entries too.\n"
+        "- Include certifications and notable technical achievements when present.\n"
         "Return ONLY valid JSON matching:\n"
         '{"candidate_name": "", "education": "", "skills": [], "technologies": [], '
         '"projects": [{"name": "", "summary": "", "tech_stack": []}], '
         '"experience": [{"role": "", "organization": "", "highlights": []}], '
+        '"certifications": [], "achievements": [], '
         '"resume_questions": [{"question": "", "topic": "", "difficulty": "beginner|intermediate|advanced", "rationale": ""}]}\n'
-        "Generate 6 to 8 tailored technical interview questions grounded in the extracted skills, projects, and experience.\n\n"
+        "Generate 6 to 8 tailored technical interview questions grounded in the extracted skills, projects, internships, and certifications.\n\n"
         f"Resume Text:\n{resume_text[:12000]}"
     )
 

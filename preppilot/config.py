@@ -43,11 +43,19 @@ class Settings(BaseSettings):
     # Storage paths
     preppilot_data_dir: str = "data"
 
-    # Groq LLM
+    # Groq LLM, Vision OCR & Audio Transcription
     groq_api_key: str = ""
     groq_model: str = "openai/gpt-oss-120b"
+    groq_vision_model: str = "qwen/qwen3.8-27b"
+    groq_audio_model: str = "whisper-large-v3-turbo"
     groq_temperature: float = Field(default=0.2, ge=0.0, le=2.0)
     groq_max_tokens: int = Field(default=2048, ge=128, le=8192)
+    pdf_vision_dpi: int = Field(default=200, ge=100, le=350)
+    vision_max_image_px: int = Field(default=1800, ge=800, le=3000)
+    vision_batch_size: int = Field(default=2, ge=1, le=3)
+    vision_max_retries: int = Field(default=4, ge=0, le=8)
+    max_embedded_images: int = Field(default=15, ge=1, le=40)
+    pdf_scanned_text_threshold: int = Field(default=40, ge=0, le=500)
 
     # Embedder / Reranker selection
     preppilot_embedder: Literal["sentence_transformers", "local_hash"] = (

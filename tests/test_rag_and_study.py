@@ -87,3 +87,83 @@ def test_short_heading_chunk_expands_with_following_definition(container: AppCon
     combined = " ".join(c["text"].lower() for c in res["citations"])
     assert "atomicity" in combined
     assert "durability" in combined
+
+
+def test_summarize_uses_stored_chunks_for_scanned_pdf(container: AppContainer, tmp_path) -> None:
+    import io
+    import pymupdf as fitz
+    from PIL import Image
+    from preppilot.ingestion.pipeline import IngestionPipeline
+
+    img = Image.new("RGB", (300, 150), "white")
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    scanned_pdf = tmp_path / "scanned_notes.pdf"
+    doc = fitz.open()
+    page = doc.new_page(width=300, height=150)
+    page.insert_image(fitz.Rect(0, 0, 300, 150), stream=buf.getvalue())
+    doc.save(str(scanned_pdf))
+    doc.close()
+
+    pipe = IngestionPipeline(
+        settings=container.settings,
+        store=container.store,
+        retriever=container.retriever,
+        vision_transcriber_provider=lambda: (
+            lambda b, m, h: "Backpropagation computes gradients via chain rule and updates weights."
+        ),
+    )
+    ingested = pipe.ingest_file(file_path=scanned_pdf, subject="General")
+    summary = container.study.summarize_document(ingested["doc_id"])
+    assert "Backpropagation" in summary["summary"]
+    assert "chain rule" in summary["summary"]
+
+
+def test_summarize_document_uses_map_reduce_for_long_docs(container: AppContainer) -> None:
+    from preppilot.llm.groq_client import LLMResponse
+
+    long_section = "Relational database indexing with B+ trees minimizes disk I/O operations. " * 180
+    long_text = (long_section + "\n\n") * 2  # > 25,000 chars -> 3 map sections + 1 reduce call
+    assert len(long_text) > 12000
+
+    ingested = container.ingestion.ingest_bytes(
+        filename="long_dbms.txt",
+        content=long_text.encode("utf-8"),
+        subject="DBMS",
+        chunk_size=1200,
+        chunk_overlap=100,
+    )
+
+    recorded_prompts: list[str] = []
+
+    class FakeConfiguredLLM:
+        is_configured = True
+
+        def generate(self, *, prompt: str, max_tokens: int | None = None, **kwargs) -> LLMResponse:
+            recorded_prompts.append(prompt)
+            if "Summarize section " in prompt:
+                return LLMResponse(
+                    text=f"Partial summary {len(recorded_prompts)}.",
+                    model="fake-llm",
+                    provider="groq",
+                    latency_ms=1.0,
+                )
+            return LLMResponse(
+                text="Final combined summary of B+ trees and indexing.",
+                model="fake-llm",
+                provider="groq",
+                latency_ms=1.0,
+            )
+
+    orig_llm = container.study.llm
+    container.study.llm = FakeConfiguredLLM()  # type: ignore[assignment]
+    try:
+        res = container.study.summarize_document(ingested["doc_id"])
+    finally:
+        container.study.llm = orig_llm
+
+    assert res["provider"] == "groq_map_reduce"
+    assert "Final combined summary" in res["summary"]
+    section_calls = [p for p in recorded_prompts if "Summarize section " in p]
+    assert len(section_calls) >= 2
+    assert len(recorded_prompts) == len(section_calls) + 1

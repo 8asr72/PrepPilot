@@ -143,6 +143,13 @@ CREATE TABLE IF NOT EXISTS evaluation_runs (
     details_json TEXT NOT NULL,
     created_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS search_stats (
+    normalized_query TEXT PRIMARY KEY,
+    display_text TEXT NOT NULL,
+    count INTEGER NOT NULL DEFAULT 1,
+    last_used_at TEXT NOT NULL
+);
 """
 
 
@@ -516,6 +523,32 @@ class SQLiteStore:
             out.append(item)
         return out
 
+    def update_resume(
+        self,
+        *,
+        resume_id: str,
+        raw_text: str,
+        parsed: dict[str, Any],
+        generated_questions: list[dict[str, Any]],
+    ) -> dict[str, Any] | None:
+        with self._connect() as conn:
+            cur = conn.execute(
+                """
+                UPDATE resumes
+                SET raw_text = ?, parsed_json = ?, generated_questions_json = ?
+                WHERE resume_id = ?
+                """,
+                (
+                    raw_text,
+                    json.dumps(parsed),
+                    json.dumps(generated_questions),
+                    resume_id,
+                ),
+            )
+            if cur.rowcount == 0:
+                return None
+        return self.get_resume(resume_id)
+
     def delete_resume(self, resume_id: str) -> bool:
         with self._connect() as conn:
             cur = conn.execute("DELETE FROM resumes WHERE resume_id = ?", (resume_id,))
@@ -756,3 +789,52 @@ class SQLiteStore:
             item["details"] = json.loads(item.pop("details_json", "[]"))
             out.append(item)
         return out
+
+    # ------------------------------------------------------------------
+    # Search History & Popularity Stats (Autocomplete Trie)
+    # ------------------------------------------------------------------
+    def record_search(self, query_text: str) -> None:
+        cleaned = " ".join(query_text.strip().split())
+        if len(cleaned) < 2:
+            return
+        normalized = cleaned.lower()
+        now = _utc_now()
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO search_stats (normalized_query, display_text, count, last_used_at)
+                VALUES (?, ?, 1, ?)
+                ON CONFLICT(normalized_query) DO UPDATE SET
+                    display_text = excluded.display_text,
+                    count = search_stats.count + 1,
+                    last_used_at = excluded.last_used_at
+                """,
+                (normalized, cleaned, now),
+            )
+
+    def list_search_stats(self, limit: int = 500) -> list[dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT normalized_query, display_text, count, last_used_at
+                FROM search_stats
+                ORDER BY count DESC, last_used_at DESC
+                LIMIT ?
+                """,
+                (limit,),
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def list_user_queries(self, limit: int = 500) -> list[dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT content, created_at
+                FROM chat_messages
+                WHERE role = 'user'
+                ORDER BY created_at DESC
+                LIMIT ?
+                """,
+                (limit,),
+            ).fetchall()
+        return [dict(r) for r in rows]

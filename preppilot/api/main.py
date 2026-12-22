@@ -70,13 +70,23 @@ def create_app(container: AppContainer | None = None) -> FastAPI:
     @fastapi_app.post("/api/config")
     def update_config(payload: RuntimeConfigUpdate, request: Request) -> dict:
         c = get_c(request)
-        if payload.groq_api_key is not None or payload.groq_model is not None:
+        if (
+            payload.groq_api_key is not None
+            or payload.groq_model is not None
+            or payload.groq_vision_model is not None
+            or payload.groq_audio_model is not None
+        ):
             new_key = (
                 payload.groq_api_key
                 if payload.groq_api_key is not None
                 else c.llm.api_key
             )
-            c.llm.update_key(new_key, model=payload.groq_model)
+            c.llm.update_key(
+                new_key,
+                model=payload.groq_model,
+                vision_model=payload.groq_vision_model,
+                audio_model=payload.groq_audio_model,
+            )
         return c.health_payload()
 
     @fastapi_app.get("/api/config/models")
@@ -86,11 +96,13 @@ def create_app(container: AppContainer | None = None) -> FastAPI:
             "openai/gpt-oss-120b",
             "openai/gpt-oss-20b",
             "llama-3.1-8b-instant",
+            "qwen/qwen3.8-27b",
         ]
         if not c.llm.is_configured:
             return {
                 "models": fallback_models,
                 "current_model": c.llm.model,
+                "current_vision_model": c.llm.vision_model,
                 "source": "defaults",
             }
         try:
@@ -98,6 +110,7 @@ def create_app(container: AppContainer | None = None) -> FastAPI:
             return {
                 "models": models or fallback_models,
                 "current_model": c.llm.model,
+                "current_vision_model": c.llm.vision_model,
                 "source": "groq_live" if models else "defaults",
             }
         except Exception as exc:
@@ -105,6 +118,7 @@ def create_app(container: AppContainer | None = None) -> FastAPI:
             return {
                 "models": fallback_models,
                 "current_model": c.llm.model,
+                "current_vision_model": c.llm.vision_model,
                 "source": "defaults",
                 "error": str(exc),
             }
@@ -120,6 +134,7 @@ def create_app(container: AppContainer | None = None) -> FastAPI:
         chunking_strategy: Literal["fixed", "recursive"] = Form("recursive"),
         chunk_size: int = Form(700),
         chunk_overlap: int = Form(120),
+        pdf_password: str = Form(""),
     ) -> dict:
         c = get_c(request)
         content = await file.read()
@@ -131,7 +146,12 @@ def create_app(container: AppContainer | None = None) -> FastAPI:
                 strategy=chunking_strategy,
                 chunk_size=chunk_size,
                 chunk_overlap=chunk_overlap,
+                pdf_password=pdf_password.strip() or None,
             )
+            if not doc.get("deduplicated"):
+                c.autocomplete.index_chunks(
+                    c.store.get_all_chunks(doc_ids=[doc["doc_id"]])
+                )
             return doc
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -164,6 +184,7 @@ def create_app(container: AppContainer | None = None) -> FastAPI:
         deleted = c.ingestion.delete_document(doc_id)
         if not deleted:
             raise HTTPException(status_code=404, detail="Document not found.")
+        c.autocomplete.rebuild()
         return {"deleted": True, "doc_id": doc_id, "chunks_indexed": c.retriever.total_chunks}
 
     @fastapi_app.post("/api/documents/seed-samples")
@@ -183,6 +204,7 @@ def create_app(container: AppContainer | None = None) -> FastAPI:
                 ingested.append({**existing_keys[key], "deduplicated": True})
                 continue
             doc = c.ingestion.ingest_file(file_path=path, subject=subject)
+            c.autocomplete.index_chunks(c.store.get_all_chunks(doc_ids=[doc["doc_id"]]))
             ingested.append(doc)
         return {
             "seeded_count": sum(1 for d in ingested if not d.get("deduplicated")),
@@ -240,10 +262,27 @@ def create_app(container: AppContainer | None = None) -> FastAPI:
             raise HTTPException(status_code=404, detail="Session not found.")
         return {"deleted": True, "session_id": session_id}
 
+    @fastapi_app.get("/api/chat/suggestions")
+    def get_chat_suggestions(
+        request: Request,
+        q: str = Query(default="", min_length=0),
+        limit: int = Query(default=3, ge=1, le=6),
+        use_llm_fallback: bool = Query(default=False),
+    ) -> dict:
+        c = get_c(request)
+        items = c.autocomplete.suggest(
+            q, limit=limit, use_llm_fallback=use_llm_fallback
+        )
+        return {
+            "query": q,
+            "suggestions": items,
+            "engine_stats": c.autocomplete.stats,
+        }
+
     @fastapi_app.post("/api/chat/ask")
     def ask_question(payload: AskRequest, request: Request) -> dict:
         c = get_c(request)
-        return c.rag.ask(
+        result = c.rag.ask(
             question=payload.question,
             session_id=payload.session_id,
             subject=payload.subject,
@@ -251,8 +290,11 @@ def create_app(container: AppContainer | None = None) -> FastAPI:
             mode=payload.mode,
             top_k=payload.top_k,
             explanation_style=payload.explanation_style,
+            allow_general_knowledge=payload.allow_general_knowledge,
             persist=True,
         )
+        c.autocomplete.record_query(payload.question)
+        return result
 
     # ------------------------------------------------------------------
     # Study Assistant (Questions, Exercises, Summaries, Related Topics)
@@ -323,6 +365,13 @@ def create_app(container: AppContainer | None = None) -> FastAPI:
         if not res:
             raise HTTPException(status_code=404, detail="Resume not found.")
         return res
+
+    @fastapi_app.post("/api/resumes/{resume_id}/reanalyze")
+    def reanalyze_resume(resume_id: str, request: Request) -> dict:
+        try:
+            return get_c(request).resumes.reanalyze_resume(resume_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
 
     @fastapi_app.delete("/api/resumes/{resume_id}")
     def delete_resume(resume_id: str, request: Request) -> dict:

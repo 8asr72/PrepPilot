@@ -11,6 +11,7 @@ from preppilot.ingestion.pipeline import IngestionPipeline
 from preppilot.interview.mock_interviewer import MockInterviewer
 from preppilot.interview.resume_analyzer import ResumeAnalyzer
 from preppilot.llm.groq_client import GroqLLMClient
+from preppilot.rag.autocomplete import AutocompleteEngine
 from preppilot.rag.pipeline import RAGPipeline
 from preppilot.rag.study_assistant import StudyAssistant
 from preppilot.retrieval.embeddings import EmbeddingProvider, create_embedder
@@ -30,6 +31,7 @@ class AppContainer:
     ingestion: IngestionPipeline
     llm: GroqLLMClient
     rag: RAGPipeline
+    autocomplete: AutocompleteEngine
     study: StudyAssistant
     resumes: ResumeAnalyzer
     mock: MockInterviewer
@@ -64,9 +66,39 @@ class AppContainer:
             reranker=rr,
             existing_chunks=existing_chunks,
         )
-        ingestion = IngestionPipeline(settings=cfg, store=store, retriever=retriever)
         llm = GroqLLMClient(settings=cfg)
+
+        def _get_vision_transcriber():
+            if not llm.is_configured:
+                return None
+            return lambda img_bytes, mime, hint: llm.transcribe_image(
+                img_bytes, mime_type=mime, context_hint=hint
+            ).text
+
+        def _get_batch_vision_transcriber():
+            if not llm.is_configured:
+                return None
+            return lambda images, hint: llm.transcribe_images_batch(
+                images, context_hint=hint
+            )
+
+        def _get_audio_transcriber():
+            if not llm.is_configured:
+                return None
+            return lambda audio_bytes, filename: llm.transcribe_audio(
+                audio_bytes, filename=filename
+            ).text
+
+        ingestion = IngestionPipeline(
+            settings=cfg,
+            store=store,
+            retriever=retriever,
+            vision_transcriber_provider=_get_vision_transcriber,
+            batch_vision_transcriber_provider=_get_batch_vision_transcriber,
+            audio_transcriber_provider=_get_audio_transcriber,
+        )
         rag = RAGPipeline(settings=cfg, store=store, retriever=retriever, llm=llm)
+        autocomplete = AutocompleteEngine(store=store, llm=llm)
         study = StudyAssistant(store=store, retriever=retriever, llm=llm)
         resumes = ResumeAnalyzer(settings=cfg, store=store, llm=llm)
         mock = MockInterviewer(
@@ -85,6 +117,7 @@ class AppContainer:
             ingestion=ingestion,
             llm=llm,
             rag=rag,
+            autocomplete=autocomplete,
             study=study,
             resumes=resumes,
             mock=mock,
@@ -115,6 +148,8 @@ class AppContainer:
             "llm": {
                 "provider": "groq" if self.llm.is_configured else "offline_extractive",
                 "model": self.llm.model,
+                "vision_model": self.llm.vision_model,
+                "audio_model": self.llm.audio_model,
                 "configured": self.llm.is_configured,
             },
         }

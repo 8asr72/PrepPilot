@@ -6,12 +6,18 @@ import hashlib
 import re
 import uuid
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from preppilot.config import Settings
 from preppilot.db.sqlite_store import SQLiteStore
 from preppilot.ingestion.chunker import ChunkingStrategy, chunk_pages
-from preppilot.ingestion.pdf_extractor import extract_document_pages
+from preppilot.ingestion.pdf_extractor import (
+    SUPPORTED_DOCUMENT_EXTENSIONS,
+    AudioTranscriber,
+    BatchVisionTranscriber,
+    VisionTranscriber,
+    extract_document_pages,
+)
 from preppilot.retrieval.hybrid_retriever import HybridRetriever
 
 
@@ -24,17 +30,23 @@ def _sanitize_filename(name: str) -> str:
 class IngestionPipeline:
     """Validates, stores, extracts, chunks, persists, and indexes study documents."""
 
-    ALLOWED_EXTENSIONS = {".pdf", ".txt", ".md", ".docx"}
+    ALLOWED_EXTENSIONS = set(SUPPORTED_DOCUMENT_EXTENSIONS)
 
     def __init__(
         self,
         settings: Settings,
         store: SQLiteStore,
         retriever: HybridRetriever,
+        vision_transcriber_provider: Callable[[], VisionTranscriber | None] | None = None,
+        batch_vision_transcriber_provider: Callable[[], BatchVisionTranscriber | None] | None = None,
+        audio_transcriber_provider: Callable[[], AudioTranscriber | None] | None = None,
     ) -> None:
         self.settings = settings
         self.store = store
         self.retriever = retriever
+        self.vision_transcriber_provider = vision_transcriber_provider
+        self.batch_vision_transcriber_provider = batch_vision_transcriber_provider
+        self.audio_transcriber_provider = audio_transcriber_provider
 
     def ingest_bytes(
         self,
@@ -45,6 +57,7 @@ class IngestionPipeline:
         strategy: ChunkingStrategy | None = None,
         chunk_size: int | None = None,
         chunk_overlap: int | None = None,
+        pdf_password: str | None = None,
         allow_duplicate: bool = False,
     ) -> dict[str, Any]:
         """Ingest uploaded bytes into SQLite + FAISS + BM25."""
@@ -78,11 +91,39 @@ class IngestionPipeline:
         saved_path.write_bytes(content)
 
         try:
-            pages = extract_document_pages(saved_path)
+            transcriber = (
+                self.vision_transcriber_provider()
+                if self.vision_transcriber_provider is not None
+                else None
+            )
+            batch_transcriber = (
+                self.batch_vision_transcriber_provider()
+                if self.batch_vision_transcriber_provider is not None
+                else None
+            )
+            audio_transcriber = (
+                self.audio_transcriber_provider()
+                if self.audio_transcriber_provider is not None
+                else None
+            )
+            extraction_summary: dict[str, Any] = {}
+            pages = extract_document_pages(
+                saved_path,
+                vision_transcriber=transcriber,
+                batch_vision_transcriber=batch_transcriber,
+                audio_transcriber=audio_transcriber,
+                pdf_password=pdf_password,
+                scanned_text_threshold=self.settings.pdf_scanned_text_threshold,
+                vision_dpi=self.settings.pdf_vision_dpi,
+                max_image_px=self.settings.vision_max_image_px,
+                vision_batch_size=self.settings.vision_batch_size,
+                max_embedded_images=self.settings.max_embedded_images,
+                stats_out=extraction_summary,
+            )
             if not pages:
                 raise ValueError(
                     "No readable text could be extracted from this document. "
-                    "If it is a scanned image PDF, OCR is required."
+                    "If it is a scanned, handwritten, or audio file, configure GROQ_API_KEY to enable transcription."
                 )
 
             chunks = chunk_pages(
@@ -112,7 +153,11 @@ class IngestionPipeline:
                 chunks=chunk_dicts,
             )
             self.retriever.add_chunks(chunk_dicts)
-            return {**record, "deduplicated": False}
+            return {
+                **record,
+                "deduplicated": False,
+                "extraction_summary": extraction_summary,
+            }
         except Exception:
             # Clean up orphan file on failure
             if saved_path.exists():
@@ -127,6 +172,7 @@ class IngestionPipeline:
         strategy: ChunkingStrategy | None = None,
         chunk_size: int | None = None,
         chunk_overlap: int | None = None,
+        pdf_password: str | None = None,
         allow_duplicate: bool = False,
     ) -> dict[str, Any]:
         """Convenience wrapper to ingest a file from disk."""
@@ -138,6 +184,7 @@ class IngestionPipeline:
             strategy=strategy,
             chunk_size=chunk_size,
             chunk_overlap=chunk_overlap,
+            pdf_password=pdf_password,
             allow_duplicate=allow_duplicate,
         )
 
