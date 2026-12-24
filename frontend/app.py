@@ -19,7 +19,7 @@ from frontend.search_bar import read_component_field, study_search_bar  # noqa: 
 
 st.set_page_config(
     page_title="PrepPilot - Technical interview preparation",
-    page_icon=":material/school:",
+    page_icon=":material/rocket_launch:",
     layout="wide",
     initial_sidebar_state="expanded",
 )
@@ -79,9 +79,10 @@ def get_client() -> PrepPilotClient:
 
 
 def page_header(title: str, subtitle: str) -> None:
-    st.title(title)
-    st.caption(subtitle)
-    st.space("small")
+    with st.container(gap=None):
+         st.title(title)
+         st.caption(subtitle)
+    
 
 
 def render_citations(citations: list[dict[str, Any]]) -> None:
@@ -124,23 +125,133 @@ def render_mode_badge(label: str, ok: bool) -> None:
     st.badge(label, color=color, icon=icon)
 
 
+def render_brand_logo() -> str:
+    is_dark = (st.context.theme.type or "dark") != "light"
+    if is_dark:
+        bg_start, bg_end = "#4F46E5", "#7C3AED"
+        prep_color = "#F1F5F9"
+        word_start, word_end = "#818CF8", "#C4B5FD"
+    else:
+        bg_start, bg_end = "#3730A3", "#6D28D9"
+        prep_color = "#0F172A"
+        word_start, word_end = "#3730A3", "#6D28D9"
+
+    anim_css = (
+        ".pp-rocket{animation:pp-fly 5s cubic-bezier(.45,.05,.35,1) infinite;}"
+        ".pp-flame{animation:pp-flicker .22s ease-in-out infinite alternate;}"
+        ".pp-streak{animation:pp-streak 3.4s ease-in-out infinite;}"
+        ".pp-star{animation:pp-twinkle 2.2s ease-in-out infinite alternate;}"
+        ".pp-star2{animation:pp-twinkle 2.2s ease-in-out .9s infinite alternate;}"
+        "@keyframes pp-fly{"
+        "0%{transform:translate(0px,0px);opacity:1;}"
+        "18%{transform:translate(0px,-1.6px);opacity:1;}"
+        "36%{transform:translate(0px,0px);opacity:1;}"
+        "44%{transform:translate(0px,2.2px);opacity:1;}"
+        "66%{transform:translate(0px,-34px);opacity:1;}"
+        "67%{transform:translate(0px,-36px);opacity:0;}"
+        "68%{transform:translate(0px,36px);opacity:0;}"
+        "70%{transform:translate(0px,32px);opacity:1;}"
+        "92%,100%{transform:translate(0px,0px);opacity:1;}"
+        "}"
+        "@keyframes pp-flicker{"
+        "0%{transform:translate(0px,0px) scale(0.92,0.82);opacity:.85;}"
+        "100%{transform:translate(0px,0px) scale(1.08,1.18);opacity:1;}"
+        "}"
+        "@keyframes pp-streak{"
+        "0%,40%,85%,100%{opacity:0;transform:translate(0px,0px);}"
+        "52%{opacity:.75;transform:translate(0px,2px);}"
+        "66%{opacity:0;transform:translate(0px,10px);}"
+        "}"
+        "@keyframes pp-twinkle{"
+        "0%{opacity:.25;}100%{opacity:.95;}"
+        "}"
+        "@media (prefers-reduced-motion:reduce){"
+        ".pp-rocket,.pp-flame,.pp-streak,.pp-star,.pp-star2{animation:none;}"
+        "}"
+    )
+
+    badge_body = (
+        '<clipPath id="ppClip"><rect x="1" y="1" width="34" height="34" rx="10"/></clipPath>'
+        '<rect x="1" y="1" width="34" height="34" rx="10" fill="url(#ppBg)"/>'
+        '<g clip-path="url(#ppClip)">'
+        '<circle class="pp-star" cx="9" cy="10" r="1.15" fill="#E0E7FF"/>'
+        '<circle class="pp-star2" cx="27.5" cy="26.5" r="1" fill="#C7D2FE"/>'
+        '<g transform="translate(18,18) rotate(45)">'
+        '<g class="pp-streak" stroke="#E0E7FF" stroke-linecap="round" stroke-width="1.2">'
+        '<line x1="-5" y1="8" x2="-5" y2="16"/>'
+        '<line x1="5" y1="9" x2="5" y2="17"/>'
+        '</g>'
+        '<g class="pp-rocket">'
+        '<g transform="translate(0,6)">'
+        '<g class="pp-flame">'
+        '<path d="M-2.2 0 L2.2 0 L0 6.2 Z" fill="#FBBF24"/>'
+        '<path d="M-1.0 0 L1.0 0 L0 3.6 Z" fill="#FFFFFF"/>'
+        '</g>'
+        '</g>'
+        '<path d="M-4 0.5 L-7.2 4.8 L-4 4.4 Z" fill="#C7D2FE"/>'
+        '<path d="M4 0.5 L7.2 4.8 L4 4.4 Z" fill="#C7D2FE"/>'
+        '<path d="M-2.2 4.2 L2.2 4.2 L1.8 5.8 L-1.8 5.8 Z" fill="#E0E7FF"/>'
+        '<path d="M0 -9.5 C3.4 -6.2 4.2 -1.2 4 4.2 L-4 4.2 C-4.2 -1.2 -3.4 -6.2 0 -9.5 Z" fill="#FFFFFF"/>'
+        f'<circle cx="0" cy="-2" r="1.75" fill="{bg_start}"/>'
+        '</g>'
+        '</g>'
+        '</g>'
+    )
+
+    icon_svg = (
+        '<svg xmlns="http://www.w3.org/2000/svg" width="36" height="36" viewBox="0 0 36 36">'
+        f'<style>{anim_css}</style>'
+        '<defs><linearGradient id="ppBg" x1="0%" y1="0%" x2="100%" y2="100%">'
+        f'<stop offset="0%" stop-color="{bg_start}"/>'
+        f'<stop offset="100%" stop-color="{bg_end}"/>'
+        '</linearGradient></defs>'
+        f'{badge_body}'
+        '</svg>'
+    )
+
+    full_svg = (
+        '<svg xmlns="http://www.w3.org/2000/svg" width="178" height="36" viewBox="0 0 178 36">'
+        f'<style>{anim_css}</style>'
+        '<defs><linearGradient id="ppBg" x1="0%" y1="0%" x2="100%" y2="100%">'
+        f'<stop offset="0%" stop-color="{bg_start}"/>'
+        f'<stop offset="100%" stop-color="{bg_end}"/>'
+        '</linearGradient>'
+        '<linearGradient id="ppWord" x1="0%" y1="0%" x2="100%" y2="0%">'
+        f'<stop offset="0%" stop-color="{word_start}"/>'
+        f'<stop offset="100%" stop-color="{word_end}"/>'
+        '</linearGradient></defs>'
+        f'{badge_body}'
+        '<text x="45" y="25" font-family="Inter, -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" '
+        'font-size="22" letter-spacing="-0.6">'
+        f'<tspan font-weight="700" fill="{prep_color}">Prep</tspan>'
+        '<tspan font-weight="800" fill="url(#ppWord)">Pilot</tspan>'
+        '</text>'
+        '</svg>'
+    )
+
+    st.logo(icon_svg, size="medium", icon_image=icon_svg)
+    return full_svg
+
+
 init_state()
+BRAND_LOGO_SVG = render_brand_logo()
 
 # ------------------------------------------------------------------------------
 # Sidebar: brand, navigation, compact system status, settings drawer
 # ------------------------------------------------------------------------------
 with st.sidebar:
-    st.markdown("### PrepPilot")
-    st.caption("Technical interview and RAG workspace")
+    st.space("xsmall")
+    st.image(BRAND_LOGO_SVG, width=185, alt="PrepPilot")
+    st.caption("A PLACEMENT PREPARATION PLATFORM")
 
     nav_options = [
-        "Overview",
         "Study chat",
         "Knowledge base",
         "Study lab",
-        "Retrieval inspector",
         "Resume and mock interview",
+        "Retrieval inspector",
         "Evaluation",
+        "Overview",
     ]
     nav_icons = {
         "Overview": ":material/dashboard:",

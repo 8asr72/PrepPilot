@@ -167,3 +167,97 @@ def test_summarize_document_uses_map_reduce_for_long_docs(container: AppContaine
     section_calls = [p for p in recorded_prompts if "Summarize section " in p]
     assert len(section_calls) >= 2
     assert len(recorded_prompts) == len(section_calls) + 1
+
+
+def test_partial_match_abstention_triggers_general_ai_or_fixes_badge(
+    container: AppContainer,
+) -> None:
+    from preppilot.llm import prompts
+    from preppilot.llm.groq_client import LLMResponse
+
+    # Index Python notes covering ONLY GIL/generators (no frameworks).
+    container.ingestion.ingest_bytes(
+        filename="python_gil.txt",
+        content=(
+            "Python GIL ensures only one thread executes Python bytecode at a time. "
+            "Generators yield items lazily to reduce memory usage."
+        ).encode("utf-8"),
+        subject="Python",
+    )
+
+    class AbstainThenAnswerLLM:
+        is_configured = True
+
+        def __init__(self) -> None:
+            self.system_prompts: list[str] = []
+
+        def generate(
+            self,
+            *,
+            prompt: str,
+            system_prompt: str = "",
+            **kwargs,
+        ) -> LLMResponse:
+            self.system_prompts.append(system_prompt)
+            if system_prompt == prompts.SYSTEM_RAG_GROUNDED:
+                return LLMResponse(
+                    text=(
+                        "I could not find sufficient information in your uploaded study "
+                        "materials to answer this fully. The notes cover Python's GIL, "
+                        "not frameworks."
+                    ),
+                    model="fake-llm",
+                    provider="groq",
+                    latency_ms=10.0,
+                )
+            return LLMResponse(
+                text=(
+                    "This answer comes from general AI knowledge rather than uploaded documents.\n\n"
+                    "Popular Python frameworks include Django, Flask, and FastAPI."
+                ),
+                model="fake-llm",
+                provider="groq",
+                latency_ms=12.0,
+            )
+
+    orig_llm = container.rag.llm
+    orig_sufficient = container.rag._is_context_sufficient
+    fake_llm = AbstainThenAnswerLLM()
+    container.rag.llm = fake_llm  # type: ignore[assignment]
+    # Simulate Cross-Encoder treating Python GIL notes as a partial match (sufficient=True).
+    container.rag._is_context_sufficient = lambda *args, **kwargs: True  # type: ignore[method-assign]
+    try:
+        # Case 1: General AI ON -> automatically retries with SYSTEM_GENERAL_KNOWLEDGE
+        res_on = container.rag.ask(
+            question="explain framework in python",
+            subject="Python",
+            mode="hybrid_rrf_rerank",
+            allow_general_knowledge=True,
+            persist=False,
+        )
+        assert res_on["source_mode"] == "general_ai"
+        assert res_on["insufficient_context"] is True
+        assert res_on["citations"] == []
+        assert "Django" in res_on["answer"]
+        assert res_on["retrieval_meta"]["latency_ms"]["llm_ms"] == 22.0
+        assert fake_llm.system_prompts == [
+            prompts.SYSTEM_RAG_GROUNDED,
+            prompts.SYSTEM_GENERAL_KNOWLEDGE,
+        ]
+
+        # Case 2: General AI OFF -> stays abstained and fixes badge to notes_missing
+        fake_llm.system_prompts.clear()
+        res_off = container.rag.ask(
+            question="explain framework in python",
+            subject="Python",
+            mode="hybrid_rrf_rerank",
+            allow_general_knowledge=False,
+            persist=False,
+        )
+        assert res_off["source_mode"] == "notes_missing"
+        assert res_off["insufficient_context"] is True
+        assert "could not find sufficient" in res_off["answer"].lower()
+        assert fake_llm.system_prompts == [prompts.SYSTEM_RAG_GROUNDED]
+    finally:
+        container.rag.llm = orig_llm
+        container.rag._is_context_sufficient = orig_sufficient  # type: ignore[method-assign]

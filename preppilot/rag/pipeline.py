@@ -27,6 +27,25 @@ ABSTENTION_MESSAGE = (
     "your subject filter."
 )
 
+_LLM_ABSTENTION_RE = re.compile(
+    r"(?:"
+    r"could not find sufficient (?:relevant )?information in your uploaded"
+    r"|couldn'?t find sufficient (?:relevant )?information in your uploaded"
+    r"|do(?:es)? not contain (?:sufficient|enough) information"
+    r"|don'?t contain (?:sufficient|enough) information"
+    r"|not (?:covered|found|mentioned|discussed) in (?:your uploaded|the provided) (?:study )?(?:materials|documents|notes|context|passages)"
+    r"|insufficient information in (?:your uploaded|the provided)"
+    r")",
+    re.IGNORECASE,
+)
+
+
+def _is_llm_abstention(text: str) -> bool:
+    """Detect when a grounded LLM reply abstains due to missing uploaded notes."""
+    if not text:
+        return False
+    return bool(_LLM_ABSTENTION_RE.search(text[:500]))
+
 
 def _extractive_fallback_answer(
     question: str, chunks: list[RetrievedChunk], explanation_style: str = "concise"
@@ -311,6 +330,35 @@ class RAGPipeline:
                 provider = llm_resp.provider
                 model_name = llm_resp.model
                 citations = [c.to_citation() for c in context_chunks]
+
+                if _is_llm_abstention(answer):
+                    insufficient_context = True
+                    if allow_general_knowledge:
+                        try:
+                            gen_prompt = prompts.build_general_knowledge_prompt(
+                                question=question,
+                                history=history,
+                                explanation_style=explanation_style,
+                            )
+                            gen_resp = self.llm.generate(
+                                prompt=gen_prompt,
+                                system_prompt=prompts.SYSTEM_GENERAL_KNOWLEDGE,
+                            )
+                            answer = gen_resp.text
+                            llm_latency_ms += gen_resp.latency_ms
+                            provider = gen_resp.provider
+                            model_name = gen_resp.model
+                            citations = []
+                            source_mode = "general_ai"
+                        except Exception as gen_exc:
+                            logger.exception(
+                                "Groq general knowledge fallback after abstention failed."
+                            )
+                            answer = f"*Groq API error ({gen_exc}).*\n\n" + answer
+                            citations = [c.to_citation() for c in context_chunks[:2]]
+                            source_mode = "notes_missing"
+                    else:
+                        source_mode = "notes_missing"
             except Exception as exc:
                 logger.exception("Groq generation failed; returning grounded extractive fallback.")
                 answer = (

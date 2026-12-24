@@ -17,11 +17,11 @@ buttonRadius = "0.45rem"
 showWidgetBorder = true
 showSidebarBorder = true
 linkUnderline = false
-paddingTop = "1.25rem"
-paddingBottom = "2.5rem"
+paddingTop = "0rem"
+paddingBottom = "1rem"
 
 [theme.sidebar]
-paddingTop = "1rem"
+paddingTop = "0rem"
 paddingBottom = "1.5rem"
 
 [theme.light]
