@@ -198,3 +198,84 @@ def build_mock_eval_prompt(
         f"Reference Context (if available): {reference_context[:3500]}\n"
         f"Student Answer: {user_answer}"
     )
+
+
+def build_resume_review_prompt(
+    *,
+    resume_text: str,
+    parsed: dict[str, Any],
+    target_role: str,
+    target_company: str,
+    job_description: str = "",
+) -> str:
+    jd_block = (
+        f"Target Job Description:\n{job_description[:3000]}\n\n"
+        if job_description.strip()
+        else "Target Job Description: (Not provided — evaluate against typical industry & company expectations for this role.)\n\n"
+    )
+    name_hint = parsed.get("candidate_name") or "(not detected in plain text)"
+    return (
+        f"You are a senior technical recruiter and ATS specialist reviewing a resume for:\n"
+        f"- Target Role: {target_role}\n"
+        f"- Target Company: {target_company}\n"
+        f"- Parsed Candidate Name: {name_hint}\n\n"
+        "Be honest, concrete, and strictly grounded in the resume text below. Do NOT invent projects, metrics, or experience.\n"
+        "Evaluate:\n"
+        "1. ATS score (0-100), suitability rating (0.0-10.0), and label ('Strong match', 'Good match', 'Moderate match', or 'Needs work').\n"
+        "2. Technical skills relevance (0-100): matched, missing, low-priority/to_deemphasize, improvements.\n"
+        "3. Projects relevance (0-100): rate each project ('relevant' | 'partial' | 'weak') with feedback & suggested improvement.\n"
+        "4. Resume structure & ATS formatting (0-100): section order, contact header, action verbs, metrics, table/bullet pitfalls, length.\n"
+        "5. Keyword & JD alignment (0-100): matched/missing keywords.\n"
+        "6. Company & role fit tailored to the target company.\n"
+        "7. 3-5 concrete bullet rewrites ('before' -> 'after', using '[add metric]' where real numbers are absent).\n\n"
+        "Return ONLY valid JSON matching this schema:\n"
+        '{"ats_score": 0, "suitability_rating": 0.0, "suitability_label": "Strong match|Good match|Moderate match|Needs work", '
+        '"executive_summary": "...", '
+        '"sections": {'
+        '"technical_skills": {"score": 0, "verdict": "...", "matched": [], "missing": [], "to_deemphasize": [], "improvements": []}, '
+        '"projects": {"score": 0, "verdict": "...", "project_feedback": [{"name": "", "relevance": "relevant|partial|weak", "feedback": "", "suggested_improvement": ""}], "improvements": []}, '
+        '"structure": {"score": 0, "verdict": "...", "strengths": [], "issues": [], "improvements": []}, '
+        '"keyword_alignment": {"score": 0, "verdict": "...", "matched_keywords": [], "missing_keywords": [], "improvements": []}'
+        '}, '
+        '"company_role_fit": {"score": 0, "summary": "...", "focus_areas": []}, '
+        '"priority_actions": [{"priority": "High|Medium|Low", "area": "", "action": ""}], '
+        '"bullet_rewrites": [{"before": "", "after": "", "why": ""}]}\n\n'
+        f"{jd_block}"
+        f"Resume Text:\n{resume_text[:7000]}"
+    )
+
+
+def build_role_recommendation_prompt(
+    *,
+    resume_text: str,
+    parsed: dict[str, Any],
+    preferred_level: str = "any",
+    preferred_location: str = "",
+) -> str:
+    import json
+
+    parsed_compact = {
+        "education": parsed.get("education", ""),
+        "skills": parsed.get("skills", []),
+        "technologies": parsed.get("technologies", []),
+        "projects": parsed.get("projects", []),
+        "experience": parsed.get("experience", []),
+        "certifications": parsed.get("certifications", []),
+    }
+    level_note = preferred_level if preferred_level and preferred_level != "any" else "appropriate for the candidate's experience level (student/intern/new-grad/full-time)"
+    loc_note = preferred_location.strip() or "Global / Remote / India"
+    return (
+        "Analyze the candidate's resume below and recommend the top 5 best-fitting technical job roles "
+        "ranked from highest match to lowest match.\n"
+        f"Target experience level: {level_note}\n"
+        f"Preferred location: {loc_note}\n\n"
+        "Be realistic and grounded strictly in the resume's skills, projects, and education.\n"
+        "Return ONLY valid JSON matching this schema:\n"
+        '{"recommended_roles": [{"role": "AI/ML Intern", "match_score": 88, '
+        '"level": "intern|entry|mid", '
+        '"why_it_fits": "...", "matched_skills": [], "missing_skills": [], '
+        '"search_keywords": ["machine learning intern", "ai intern"]}], '
+        '"profile_summary": "...", "target_company_types": []}\n\n'
+        f"Parsed Resume:\n{json.dumps(parsed_compact)[:3500]}\n\n"
+        f"Resume Text:\n{resume_text[:6000]}"
+    )

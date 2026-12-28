@@ -242,6 +242,55 @@ class PrepPilotClient:
     def delete_resume(self, resume_id: str) -> dict[str, Any]:
         return self._request("DELETE", f"/api/resumes/{resume_id}")
 
+    def get_resume_options(self) -> dict[str, Any]:
+        return self._request("GET", "/api/resumes/options")
+
+    def review_resume(
+        self,
+        *,
+        resume_id: str,
+        target_role: str,
+        target_company: str = "General / Any company",
+        job_description: str = "",
+    ) -> dict[str, Any]:
+        return self._request(
+            "POST",
+            f"/api/resumes/{resume_id}/review",
+            json={
+                "target_role": target_role,
+                "target_company": target_company,
+                "job_description": job_description,
+            },
+        )
+
+    def list_resume_reviews(self, resume_id: str) -> dict[str, Any]:
+        return self._request("GET", f"/api/resumes/{resume_id}/reviews")
+
+    def delete_resume_review(self, review_id: str) -> dict[str, Any]:
+        return self._request("DELETE", f"/api/resumes/reviews/{review_id}")
+
+    def match_resume_jobs(
+        self,
+        *,
+        resume_id: str,
+        preferred_level: str = "any",
+        preferred_location: str = "",
+        target_companies: list[str] | None = None,
+        include_web_search: bool = True,
+        limit: int = 20,
+    ) -> dict[str, Any]:
+        return self._request(
+            "POST",
+            f"/api/resumes/{resume_id}/job-matches",
+            json={
+                "preferred_level": preferred_level,
+                "preferred_location": preferred_location,
+                "target_companies": target_companies,
+                "include_web_search": include_web_search,
+                "limit": limit,
+            },
+        )
+
     # Mock interviews
     def start_mock_interview(
         self,

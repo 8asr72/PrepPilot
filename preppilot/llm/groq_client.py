@@ -73,7 +73,18 @@ def _extract_retry_after(exc: Exception) -> float | None:
     return None
 
 
+def _is_daily_quota_error(exc: Exception) -> bool:
+    """Return True for daily quota exhaustion (TPD/RPD), which retrying won't clear quickly."""
+    msg = str(exc).lower()
+    return any(
+        tok in msg
+        for tok in ("tokens per day", "(tpd)", "requests per day", "(rpd)", "per day")
+    )
+
+
 def _is_retryable_error(exc: Exception) -> bool:
+    if _is_daily_quota_error(exc):
+        return False
     status = getattr(exc, "status_code", None)
     if status in (408, 429, 500, 502, 503, 504):
         return True
@@ -200,6 +211,14 @@ class GroqLLMClient:
             key=lambda m: (0 if m in preferred else 1, preferred.index(m) if m in preferred else 0, m),
         )
 
+    def _fallback_models(self, primary: str, *, web_search: bool = False) -> list[str]:
+        pool = (
+            ("openai/gpt-oss-120b", "openai/gpt-oss-20b")
+            if web_search
+            else ("openai/gpt-oss-120b", "openai/gpt-oss-20b", "llama-3.1-8b-instant")
+        )
+        return [m for m in pool if m.lower() != primary.lower()]
+
     def generate(
         self,
         *,
@@ -208,36 +227,52 @@ class GroqLLMClient:
         temperature: float | None = None,
         max_tokens: int | None = None,
     ) -> LLMResponse:
-        """Send a chat completion request to Groq API with retry/backoff."""
+        """Send a chat completion request to Groq API with retry/backoff and TPD fallback."""
         client = self._get_client()
-        t0 = time.perf_counter()
-        completion = call_with_retry(
-            lambda: client.chat.completions.create(
-                model=self.model,
-                messages=[
-                    {"role": "system", "content": system_prompt},
-                    {"role": "user", "content": prompt},
-                ],
-                temperature=(
-                    temperature if temperature is not None else self.settings.groq_temperature
-                ),
-                max_tokens=(
-                    max_tokens if max_tokens is not None else self.settings.groq_max_tokens
-                ),
-            ),
-            max_retries=self.max_retries,
-        )
-        latency_ms = (time.perf_counter() - t0) * 1000.0
-        text = (completion.choices[0].message.content or "").strip()
-        usage = getattr(completion, "usage", None)
-        return LLMResponse(
-            text=text,
-            model=self.model,
-            provider="groq",
-            latency_ms=latency_ms,
-            prompt_tokens=getattr(usage, "prompt_tokens", None),
-            completion_tokens=getattr(usage, "completion_tokens", None),
-        )
+        candidates = [self.model, *self._fallback_models(self.model)]
+        last_exc: Exception | None = None
+        for idx, model_id in enumerate(candidates):
+            t0 = time.perf_counter()
+            try:
+                completion = call_with_retry(
+                    lambda m=model_id: client.chat.completions.create(
+                        model=m,
+                        messages=[
+                            {"role": "system", "content": system_prompt},
+                            {"role": "user", "content": prompt},
+                        ],
+                        temperature=(
+                            temperature if temperature is not None else self.settings.groq_temperature
+                        ),
+                        max_tokens=(
+                            max_tokens if max_tokens is not None else self.settings.groq_max_tokens
+                        ),
+                    ),
+                    max_retries=self.max_retries,
+                )
+                latency_ms = (time.perf_counter() - t0) * 1000.0
+                text = (completion.choices[0].message.content or "").strip()
+                usage = getattr(completion, "usage", None)
+                return LLMResponse(
+                    text=text,
+                    model=model_id,
+                    provider="groq",
+                    latency_ms=latency_ms,
+                    prompt_tokens=getattr(usage, "prompt_tokens", None),
+                    completion_tokens=getattr(usage, "completion_tokens", None),
+                )
+            except Exception as exc:
+                last_exc = exc
+                if _is_daily_quota_error(exc) and idx + 1 < len(candidates):
+                    logger.warning(
+                        "Model '%s' hit daily Groq quota; falling back to '%s'.",
+                        model_id,
+                        candidates[idx + 1],
+                    )
+                    continue
+                raise
+        assert last_exc is not None
+        raise last_exc
 
     def generate_json(
         self,
@@ -398,3 +433,86 @@ class GroqLLMClient:
             provider="groq_whisper",
             latency_ms=latency_ms,
         )
+
+    def web_search(
+        self,
+        *,
+        prompt: str,
+        model: str | None = None,
+        max_tokens: int = 1600,
+    ) -> dict[str, Any]:
+        """Run Groq built-in server-side browser_search and return verified tool URLs."""
+        client = self._get_client()
+        primary = model or self.model
+        if "gpt-oss" not in primary.lower():
+            primary = "openai/gpt-oss-120b"
+        candidates = [primary, *self._fallback_models(primary, web_search=True)]
+
+        completion = None
+        chosen = primary
+        latency_ms = 0.0
+        for idx, model_id in enumerate(candidates):
+            chosen = model_id
+            t0 = time.perf_counter()
+            try:
+                completion = call_with_retry(
+                    lambda m=model_id: client.chat.completions.create(
+                        model=m,
+                        messages=[{"role": "user", "content": prompt}],
+                        tools=[{"type": "browser_search"}],
+                        tool_choice="required",
+                        temperature=0.2,
+                        max_tokens=max_tokens,
+                    ),
+                    max_retries=min(2, self.max_retries),
+                )
+                latency_ms = (time.perf_counter() - t0) * 1000.0
+                break
+            except Exception as exc:
+                if _is_daily_quota_error(exc) and idx + 1 < len(candidates):
+                    logger.warning(
+                        "Web search model '%s' hit daily Groq quota; falling back to '%s'.",
+                        model_id,
+                        candidates[idx + 1],
+                    )
+                    continue
+                raise
+        assert completion is not None
+        message = completion.choices[0].message
+        content = (message.content or "").strip()
+
+        verified_results: list[dict[str, str]] = []
+        seen_urls: set[str] = set()
+        for tool in getattr(message, "executed_tools", None) or []:
+            sr = getattr(tool, "search_results", None)
+            if sr is not None:
+                for item in getattr(sr, "results", None) or []:
+                    url = (getattr(item, "url", None) or "").strip()
+                    if url.startswith(("http://", "https://")) and url not in seen_urls:
+                        seen_urls.add(url)
+                        verified_results.append(
+                            {
+                                "title": (getattr(item, "title", None) or "").strip(),
+                                "url": url,
+                                "snippet": (getattr(item, "content", None) or "").strip()[:320],
+                            }
+                        )
+            for item in getattr(tool, "browser_results", None) or []:
+                url = (getattr(item, "url", None) or "").strip()
+                if url.startswith(("http://", "https://")) and url not in seen_urls:
+                    seen_urls.add(url)
+                    verified_results.append(
+                        {
+                            "title": (getattr(item, "title", None) or "").strip(),
+                            "url": url,
+                            "snippet": (getattr(item, "content", None) or "").strip()[:320],
+                        }
+                    )
+
+        return {
+            "text": content,
+            "verified_results": verified_results,
+            "model": chosen,
+            "provider": "groq_browser_search",
+            "latency_ms": round(latency_ms, 2),
+        }

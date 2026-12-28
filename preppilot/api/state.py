@@ -8,8 +8,10 @@ from preppilot.config import Settings
 from preppilot.db.sqlite_store import SQLiteStore
 from preppilot.evaluation.benchmark import RAGBenchmark
 from preppilot.ingestion.pipeline import IngestionPipeline
+from preppilot.interview.job_matcher import JobMatcher
 from preppilot.interview.mock_interviewer import MockInterviewer
 from preppilot.interview.resume_analyzer import ResumeAnalyzer
+from preppilot.interview.resume_reviewer import ResumeReviewer
 from preppilot.llm.groq_client import GroqLLMClient
 from preppilot.rag.autocomplete import AutocompleteEngine
 from preppilot.rag.pipeline import RAGPipeline
@@ -34,6 +36,8 @@ class AppContainer:
     autocomplete: AutocompleteEngine
     study: StudyAssistant
     resumes: ResumeAnalyzer
+    resume_reviewer: ResumeReviewer
+    job_matcher: JobMatcher
     mock: MockInterviewer
     benchmark: RAGBenchmark
 
@@ -101,6 +105,8 @@ class AppContainer:
         autocomplete = AutocompleteEngine(store=store, llm=llm)
         study = StudyAssistant(store=store, retriever=retriever, llm=llm)
         resumes = ResumeAnalyzer(settings=cfg, store=store, llm=llm)
+        resume_reviewer = ResumeReviewer(store=store, llm=llm)
+        job_matcher = JobMatcher(store=store, llm=llm)
         mock = MockInterviewer(
             store=store, retriever=retriever, llm=llm, study_assistant=study
         )
@@ -120,6 +126,8 @@ class AppContainer:
             autocomplete=autocomplete,
             study=study,
             resumes=resumes,
+            resume_reviewer=resume_reviewer,
+            job_matcher=job_matcher,
             mock=mock,
             benchmark=benchmark,
         )

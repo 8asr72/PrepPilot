@@ -150,6 +150,22 @@ CREATE TABLE IF NOT EXISTS search_stats (
     count INTEGER NOT NULL DEFAULT 1,
     last_used_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS resume_reviews (
+    review_id TEXT PRIMARY KEY,
+    resume_id TEXT NOT NULL,
+    target_role TEXT NOT NULL,
+    target_company TEXT NOT NULL,
+    job_description TEXT NOT NULL DEFAULT '',
+    ats_score REAL NOT NULL,
+    suitability_rating REAL NOT NULL,
+    suitability_label TEXT NOT NULL,
+    review_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL,
+    FOREIGN KEY (resume_id) REFERENCES resumes (resume_id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_resume_reviews_resume ON resume_reviews (resume_id, created_at);
 """
 
 
@@ -552,6 +568,87 @@ class SQLiteStore:
     def delete_resume(self, resume_id: str) -> bool:
         with self._connect() as conn:
             cur = conn.execute("DELETE FROM resumes WHERE resume_id = ?", (resume_id,))
+            return cur.rowcount > 0
+
+    # ------------------------------------------------------------------
+    # Resume Improvement & ATS Reviews
+    # ------------------------------------------------------------------
+    def create_resume_review(
+        self,
+        *,
+        resume_id: str,
+        target_role: str,
+        target_company: str,
+        job_description: str = "",
+        ats_score: float,
+        suitability_rating: float,
+        suitability_label: str,
+        review: dict[str, Any],
+    ) -> dict[str, Any]:
+        review_id = _new_id("rev")
+        now = _utc_now()
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO resume_reviews (
+                    review_id, resume_id, target_role, target_company,
+                    job_description, ats_score, suitability_rating,
+                    suitability_label, review_json, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    review_id,
+                    resume_id,
+                    target_role,
+                    target_company,
+                    job_description[:8000],
+                    float(ats_score),
+                    float(suitability_rating),
+                    suitability_label,
+                    json.dumps(review),
+                    now,
+                ),
+            )
+        return self.get_resume_review(review_id)  # type: ignore[return-value]
+
+    def get_resume_review(self, review_id: str) -> dict[str, Any] | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM resume_reviews WHERE review_id = ?", (review_id,)
+            ).fetchone()
+        if not row:
+            return None
+        item = dict(row)
+        item["review"] = json.loads(item.pop("review_json", "{}"))
+        return item
+
+    def list_resume_reviews(
+        self, *, resume_id: str | None = None, limit: int = 30
+    ) -> list[dict[str, Any]]:
+        with self._connect() as conn:
+            if resume_id:
+                rows = conn.execute(
+                    "SELECT * FROM resume_reviews WHERE resume_id = ? "
+                    "ORDER BY created_at DESC LIMIT ?",
+                    (resume_id, limit),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM resume_reviews ORDER BY created_at DESC LIMIT ?",
+                    (limit,),
+                ).fetchall()
+        out: list[dict[str, Any]] = []
+        for r in rows:
+            item = dict(r)
+            item["review"] = json.loads(item.pop("review_json", "{}"))
+            out.append(item)
+        return out
+
+    def delete_resume_review(self, review_id: str) -> bool:
+        with self._connect() as conn:
+            cur = conn.execute(
+                "DELETE FROM resume_reviews WHERE review_id = ?", (review_id,)
+            )
             return cur.rowcount > 0
 
     # ------------------------------------------------------------------

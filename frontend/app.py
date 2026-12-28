@@ -61,6 +61,8 @@ def init_state() -> None:
     st.session_state.setdefault("chat_needs_app_rerun", False)
     st.session_state.setdefault("pending_chat_prompt", None)
     st.session_state.setdefault("last_ingest_feedback", None)
+    st.session_state.setdefault("last_job_matches", None)
+    st.session_state.setdefault("last_resume_review", None)
 
 
 def _handle_study_chat_submit() -> None:
@@ -1103,16 +1105,22 @@ elif page == "Resume and mock interview":
         "Analyze resumes, generate tailored technical questions, practice with rubric scoring, and track progress.",
     )
 
-    tab_res, tab_mock, tab_prog = st.tabs(
-        ["Resume analyzer", "Mock interview", "Progress"]
+    tab_res, tab_review, tab_jobs, tab_mock, tab_prog = st.tabs(
+        [
+            "Resume analyzer",
+            "ATS review & improvements",
+            "Role match & live jobs",
+            "Mock interview",
+            "Progress",
+        ]
     )
 
     with tab_res:
         with st.container(border=True):
             rc1, rc2, rc3 = st.columns([3.5, 1.3, 1.3], vertical_alignment="bottom")
             r_file = rc1.file_uploader(
-                "Resume file (PDF, DOCX, or TXT)",
-                type=["pdf", "docx", "txt"],
+                "Resume file (PDF, DOCX, TXT, or MD)",
+                type=["pdf", "docx", "txt", "md"],
                 key="res_uploader",
             )
             with rc2:
@@ -1253,6 +1261,474 @@ elif page == "Resume and mock interview":
                         f"**{idx}.** {q['question']}  "
                         f"`{q.get('topic', 'Resume')}` - `{q.get('difficulty', 'intermediate')}`"
                     )
+
+    with tab_review:
+        try:
+            opts = client.get_resume_options()
+            role_options = list(opts.get("roles") or []) + ["Custom role..."]
+            company_options = list(opts.get("companies") or []) + ["Custom company..."]
+        except Exception:
+            role_options = [
+                "AI/ML Intern",
+                "Machine Learning Engineer",
+                "Generative AI / LLM Engineer",
+                "Software Development Engineer (SDE)",
+                "Software Developer",
+                "Backend Engineer",
+                "Full-Stack Developer",
+                "Frontend Developer",
+                "Data Scientist",
+                "Data Analyst",
+                "Cloud / DevOps Engineer",
+                "QA / SDET",
+                "Custom role...",
+            ]
+            company_options = [
+                "General / Any company",
+                "Apple",
+                "Chubb",
+                "Google",
+                "Microsoft",
+                "Amazon",
+                "NVIDIA",
+                "Meta",
+                "Adobe",
+                "Oracle",
+                "Goldman Sachs",
+                "JPMorgan Chase",
+                "Custom company...",
+            ]
+
+        resumes_rev = client.list_resumes()["resumes"]
+        if not resumes_rev:
+            st.info(
+                "Upload a resume in the Resume analyzer tab (or click Load sample there) before running an ATS review.",
+                icon=":material/info:",
+            )
+        else:
+            rm_rev = {r["resume_id"]: r["filename"] for r in resumes_rev}
+            with st.container(border=True):
+                st.subheader("Target role and company")
+                rv1, rv2, rv3 = st.columns([1.8, 1.5, 1.5], vertical_alignment="bottom")
+                rev_resume_id = rv1.selectbox(
+                    "Resume to review",
+                    options=list(rm_rev.keys()),
+                    format_func=lambda k: rm_rev[k],
+                    key="rev_resume_select",
+                )
+                picked_role = rv2.selectbox(
+                    "Target job role",
+                    options=role_options,
+                    key="rev_role_select",
+                )
+                picked_company = rv3.selectbox(
+                    "Target company",
+                    options=company_options,
+                    key="rev_company_select",
+                )
+
+                cu1, cu2 = st.columns(2)
+                custom_role = ""
+                custom_company = ""
+                if picked_role == "Custom role...":
+                    custom_role = cu1.text_input(
+                        "Enter custom job role",
+                        placeholder="e.g. Applied Scientist Intern",
+                        key="rev_custom_role",
+                    )
+                if picked_company == "Custom company...":
+                    custom_company = cu2.text_input(
+                        "Enter custom company",
+                        placeholder="e.g. Qualcomm",
+                        key="rev_custom_company",
+                    )
+
+                final_role = (custom_role.strip() if picked_role == "Custom role..." else picked_role)
+                final_company = (
+                    custom_company.strip() if picked_company == "Custom company..." else picked_company
+                )
+
+                jd_text = st.text_area(
+                    "Job description (optional, recommended for exact ATS keyword matching)",
+                    height=110,
+                    placeholder="Paste the job posting requirements or responsibilities here...",
+                    key="rev_jd_text",
+                )
+                run_rev_btn = st.button(
+                    "Review resume and score ATS",
+                    type="primary",
+                    icon=":material/fact_check:",
+                    disabled=not final_role or not final_company,
+                    key="rev_run_btn",
+                )
+
+            if run_rev_btn:
+                with st.spinner(f"Reviewing resume for {final_role} at {final_company}..."):
+                    try:
+                        created_rev = client.review_resume(
+                            resume_id=rev_resume_id,
+                            target_role=final_role,
+                            target_company=final_company,
+                            job_description=jd_text,
+                        )
+                        st.session_state["last_resume_review"] = created_rev
+                        st.rerun()
+                    except Exception as exc:
+                        st.error(str(exc), icon=":material/error:")
+
+            saved_reviews = client.list_resume_reviews(rev_resume_id)["reviews"]
+            if saved_reviews:
+                rev_map = {
+                    rv["review_id"]: (
+                        f"{rv['target_role']} at {rv['target_company']} "
+                        f"({int(round(rv['ats_score']))}/100, {rv['created_at'][:10]})"
+                    )
+                    for rv in saved_reviews
+                }
+                sr1, sr2 = st.columns([4, 1], vertical_alignment="bottom")
+                sel_rev_id = sr1.selectbox(
+                    "Saved reviews for this resume",
+                    options=list(rev_map.keys()),
+                    format_func=lambda k: rev_map[k],
+                    key="rev_history_select",
+                )
+                with sr2:
+                    if st.button(
+                        "Delete review",
+                        icon=":material/delete:",
+                        width="stretch",
+                        key="rev_delete_btn",
+                    ):
+                        try:
+                            client.delete_resume_review(sel_rev_id)
+                            st.rerun()
+                        except Exception as exc:
+                            st.error(str(exc), icon=":material/error:")
+
+                active_rev = next(rv for rv in saved_reviews if rv["review_id"] == sel_rev_id)
+                body = active_rev["review"]
+                secs = body.get("sections", {})
+                skills_sec = secs.get("technical_skills", {})
+                proj_sec = secs.get("projects", {})
+                struct_sec = secs.get("structure", {})
+                kw_sec = secs.get("keyword_alignment", {})
+                fit_sec = body.get("company_role_fit", {})
+
+                if body.get("review_provider") == "offline_ats":
+                    err_txt = body.get("review_error")
+                    if err_txt:
+                        msg = (
+                            f"Groq review unavailable ({err_txt}). "
+                            "Showing deterministic local ATS analysis. Try switching to another Groq model in Sidebar Settings (e.g. `openai/gpt-oss-20b` or `llama-3.1-8b-instant`) or retry after the quota resets."
+                        )
+                    else:
+                        msg = "Showing deterministic local ATS analysis. Configure GROQ_API_KEY in Sidebar Settings for deeper AI feedback."
+                    st.warning(msg, icon=":material/warning:")
+
+                with st.container(border=True):
+                    st.subheader(f"{active_rev['target_role']} at {active_rev['target_company']}")
+                    rev_model_note = f" ({body['review_model']})" if body.get("review_model") else ""
+                    st.caption(
+                        f"Reviewer: {body.get('review_provider', 'unknown')}{rev_model_note}  |  "
+                        f"Status: {active_rev['suitability_label']}"
+                    )
+                    m1, m2, m3, m4 = st.columns(4)
+                    m1.metric("ATS score", f"{int(round(active_rev['ats_score']))} / 100", border=True, height="stretch")
+                    m2.metric(
+                        "Suitability rating",
+                        f"{active_rev['suitability_rating']:.1f} / 10",
+                        border=True,
+                        height="stretch",
+                    )
+                    m3.metric("Skills relevance", f"{skills_sec.get('score', 0)} / 100", border=True, height="stretch")
+                    m4.metric("Projects relevance", f"{proj_sec.get('score', 0)} / 100", border=True, height="stretch")
+                    st.progress(
+                        max(0.0, min(1.0, float(active_rev["ats_score"]) / 100.0)),
+                        text=f"Overall ATS suitability: {active_rev['suitability_label']} ({int(round(active_rev['ats_score']))}%)",
+                    )
+                    st.markdown(body.get("executive_summary", ""))
+
+                sc_left, sc_right = st.columns(2, gap="medium")
+                with sc_left:
+                    with st.container(border=True, height="stretch"):
+                        st.subheader(f"Technical skills ({skills_sec.get('score', 0)}/100)")
+                        st.write(skills_sec.get("verdict", ""))
+                        if skills_sec.get("matched"):
+                            st.markdown("**Matched:** " + ", ".join(skills_sec["matched"]))
+                        if skills_sec.get("missing"):
+                            st.markdown("**Missing or worth building:** " + ", ".join(skills_sec["missing"]))
+                        if skills_sec.get("to_deemphasize"):
+                            st.caption("Lower priority for this role: " + ", ".join(skills_sec["to_deemphasize"]))
+                        for tip in skills_sec.get("improvements", []):
+                            st.markdown(f"- {tip}")
+
+                with sc_right:
+                    with st.container(border=True, height="stretch"):
+                        st.subheader(f"Resume structure and ATS ({struct_sec.get('score', 0)}/100)")
+                        st.write(struct_sec.get("verdict", ""))
+                        for ok_item in struct_sec.get("strengths", []):
+                            st.markdown(f"- :green[Good:] {ok_item}")
+                        for issue in struct_sec.get("issues", []):
+                            st.markdown(f"- :orange[Fix:] {issue}")
+                        for tip in struct_sec.get("improvements", []):
+                            st.caption(f"Suggestion: {tip}")
+
+                with st.container(border=True):
+                    st.subheader(f"Projects relevance ({proj_sec.get('score', 0)}/100)")
+                    st.write(proj_sec.get("verdict", ""))
+                    for pf in proj_sec.get("project_feedback", []):
+                        rel = str(pf.get("relevance", "partial")).lower()
+                        badge_color = "green" if rel == "relevant" else ("orange" if rel == "partial" else "red")
+                        with st.container(border=True):
+                            st.markdown(f"**{pf.get('name', 'Project')}**")
+                            st.badge(f"Relevance: {rel.capitalize()}", color=badge_color)
+                            st.write(pf.get("feedback", ""))
+                            if pf.get("suggested_improvement"):
+                                st.caption(f"Improvement: {pf['suggested_improvement']}")
+                    for tip in proj_sec.get("improvements", []):
+                        st.markdown(f"- {tip}")
+
+                k_left, k_right = st.columns(2, gap="medium")
+                with k_left:
+                    with st.container(border=True, height="stretch"):
+                        st.subheader(f"Keyword and JD alignment ({kw_sec.get('score', 0)}/100)")
+                        st.write(kw_sec.get("verdict", ""))
+                        if kw_sec.get("matched_keywords"):
+                            st.markdown("**Found:** " + ", ".join(kw_sec["matched_keywords"]))
+                        if kw_sec.get("missing_keywords"):
+                            st.markdown("**Add naturally (if true):** " + ", ".join(kw_sec["missing_keywords"]))
+                        for tip in kw_sec.get("improvements", []):
+                            st.caption(tip)
+                with k_right:
+                    with st.container(border=True, height="stretch"):
+                        st.subheader(f"Company fit: {active_rev['target_company']} ({fit_sec.get('score', 0)}/100)")
+                        st.write(fit_sec.get("summary", ""))
+                        for focus in fit_sec.get("focus_areas", []):
+                            st.markdown(f"- {focus}")
+
+                actions = body.get("priority_actions", [])
+                if actions:
+                    with st.container(border=True):
+                        st.subheader("Prioritized action plan")
+                        st.dataframe(
+                            pd.DataFrame(actions).rename(
+                                columns={"priority": "Priority", "area": "Area", "action": "Recommended change"}
+                            ),
+                            hide_index=True,
+                            width="stretch",
+                            alt="Prioritized resume improvements grouped by priority and section",
+                        )
+
+                rewrites = body.get("bullet_rewrites", [])
+                if rewrites:
+                    with st.container(border=True):
+                        st.subheader("Suggested bullet rewrites")
+                        for rw in rewrites:
+                            with st.container(border=True):
+                                st.caption("Before")
+                                st.write(rw.get("before", ""))
+                                st.caption("After")
+                                st.markdown(f"**{rw.get('after', '')}**")
+                                if rw.get("why"):
+                                    st.caption(f"Why: {rw['why']}")
+
+    with tab_jobs:
+        with st.container(border=True):
+            st.subheader("Upload a resume or pick an existing one")
+            ju1, ju2 = st.columns([3.5, 1.5], vertical_alignment="bottom")
+            j_upload = ju1.file_uploader(
+                "Upload resume to match roles and live jobs (PDF, DOCX, TXT, or MD)",
+                type=["pdf", "docx", "txt", "md"],
+                key="jobs_uploader",
+            )
+            with ju2:
+                if st.button(
+                    "Upload and analyze",
+                    icon=":material/upload_file:",
+                    disabled=j_upload is None,
+                    width="stretch",
+                    key="jobs_upload_btn",
+                ):
+                    with st.spinner("Parsing resume for role matching..."):
+                        try:
+                            new_res = client.upload_resume(
+                                filename=j_upload.name, content=j_upload.getvalue()
+                            )
+                            st.session_state["last_job_matches"] = None
+                            st.success(f"Uploaded and analyzed {new_res['filename']}.")
+                            st.rerun()
+                        except Exception as exc:
+                            st.error(str(exc), icon=":material/error:")
+
+        resumes_jobs = client.list_resumes()["resumes"]
+        if not resumes_jobs:
+            st.caption("Upload a resume above (or load the sample resume in Resume analyzer) to discover suitable roles and live job openings.")
+        else:
+            rm_jobs = {r["resume_id"]: r["filename"] for r in resumes_jobs}
+            with st.container(border=True):
+                jc1, jc2, jc3, jc4 = st.columns([2.2, 1.3, 1.6, 1.7], vertical_alignment="bottom")
+                job_resume_id = jc1.selectbox(
+                    "Resume",
+                    options=list(rm_jobs.keys()),
+                    format_func=lambda k: rm_jobs[k],
+                    key="jobs_resume_select",
+                )
+                pref_level = jc2.selectbox(
+                    "Level",
+                    options=["any", "intern", "entry", "mid"],
+                    format_func=lambda lv: {
+                        "any": "Auto-detect",
+                        "intern": "Intern",
+                        "entry": "Entry / New grad",
+                        "mid": "Mid-level",
+                    }[lv],
+                    key="jobs_level",
+                )
+                pref_loc = jc3.text_input(
+                    "Preferred location",
+                    value="India",
+                    placeholder="e.g. India, Remote, Bengaluru, US",
+                    key="jobs_location",
+                )
+                target_comp_raw = jc4.text_input(
+                    "Target companies (optional)",
+                    placeholder="e.g. Apple, Chubb, Google",
+                    key="jobs_target_companies",
+                )
+                opt_l, opt_r = st.columns([3, 1.5], vertical_alignment="bottom")
+                use_web = opt_l.toggle(
+                    "Include live web search via Groq (finds active openings at Apple, Chubb, Google, etc.)",
+                    value=True,
+                    help="Uses Groq built-in browser_search when GROQ_API_KEY is configured. Only verified tool URLs are shown.",
+                    key="jobs_use_web",
+                )
+                with opt_r:
+                    find_jobs_btn = st.button(
+                        "Match roles and live jobs",
+                        type="primary",
+                        icon=":material/work_outline:",
+                        width="stretch",
+                        key="jobs_find_btn",
+                    )
+
+            if find_jobs_btn:
+                target_list = [c.strip() for c in target_comp_raw.split(",") if c.strip()] or None
+                with st.spinner("Matching roles and fetching live active job links..."):
+                    try:
+                        match_res = client.match_resume_jobs(
+                            resume_id=job_resume_id,
+                            preferred_level=pref_level,
+                            preferred_location=pref_loc,
+                            target_companies=target_list,
+                            include_web_search=use_web,
+                            limit=24,
+                        )
+                        st.session_state["last_job_matches"] = match_res
+                    except Exception as exc:
+                        st.error(str(exc), icon=":material/error:")
+
+            job_data = st.session_state.get("last_job_matches")
+            if job_data and job_data.get("resume_id") == job_resume_id:
+                with st.container(border=True):
+                    st.subheader("Recommended roles for this resume")
+                    st.caption(
+                        f"Matcher: {job_data.get('recommendation_provider', 'unknown')}  |  "
+                        f"Inferred level: {job_data.get('inferred_level', 'entry')}  |  "
+                        f"Scanned {job_data.get('live_jobs_total_scanned', 0)} live listings from "
+                        f"{len(job_data.get('active_sources', []))} source(s)"
+                    )
+                    st.markdown(job_data.get("profile_summary", ""))
+
+                    for rank_idx, rec in enumerate(job_data.get("recommended_roles", []), start=1):
+                        with st.container(border=True):
+                            rl, rr = st.columns([4, 1], vertical_alignment="center")
+                            rl.markdown(f"**{rank_idx}. {rec['role']}**")
+                            rr.badge(f"{rec['match_score']}% match", color="green" if rec["match_score"] >= 70 else "blue")
+                            st.progress(
+                                max(0.0, min(1.0, float(rec["match_score"]) / 100.0)),
+                                text=f"Level: {str(rec.get('level', 'entry')).capitalize()}  |  {rec.get('why_it_fits', '')}",
+                            )
+                            if rec.get("matched_skills"):
+                                st.caption("Matched skills: " + ", ".join(rec["matched_skills"]))
+                            if rec.get("missing_skills"):
+                                st.caption("Skills to strengthen: " + ", ".join(rec["missing_skills"]))
+
+                live_jobs = job_data.get("live_jobs", [])
+                with st.container(border=True):
+                    st.subheader("Live active job openings")
+                    if not live_jobs:
+                        st.caption(
+                            "No direct ATS postings returned right now (check internet access or broaden location/companies). "
+                            "Use the verified live career portal search links below."
+                        )
+                    else:
+                        role_filter_opts = ["All matched roles"] + sorted(
+                            {j["matched_role"] for j in live_jobs}
+                        )
+                        role_filter = st.selectbox(
+                            "Filter openings by role",
+                            options=role_filter_opts,
+                            key="jobs_role_filter",
+                        )
+                        shown_jobs = (
+                            live_jobs
+                            if role_filter == "All matched roles"
+                            else [j for j in live_jobs if j["matched_role"] == role_filter]
+                        )
+                        for j in shown_jobs:
+                            with st.container(border=True):
+                                jl, jr = st.columns([4.2, 1.3], vertical_alignment="center")
+                                with jl:
+                                    st.markdown(f"**{j['title']}** - {j['company']}")
+                                    meta_parts = [j.get("location") or "See posting", f"Role fit: {j['matched_role']}"]
+                                    if j.get("posted_at"):
+                                        meta_parts.append(f"Updated: {j['posted_at']}")
+                                    st.caption("  |  ".join(meta_parts))
+                                    badge_text = f"{j['match_score']}% match"
+                                    st.badge(badge_text, color="green" if j["match_score"] >= 65 else "blue")
+                                    src_label = "Live ATS posting" if j.get("source_type") == "live_ats" else "Verified web search"
+                                    st.caption(f"Source: {j.get('source', '')} ({src_label})")
+                                    if j.get("matched_skills"):
+                                        st.caption("Skill hits: " + ", ".join(j["matched_skills"]))
+                                with jr:
+                                    st.link_button(
+                                        "Apply",
+                                        url=j["url"],
+                                        icon=":material/open_in_new:",
+                                        width="stretch",
+                                    )
+
+                portal_links = job_data.get("portal_search_links", [])
+                if portal_links:
+                    with st.container(border=True):
+                        st.subheader("Search directly on live job boards and company portals")
+                        st.caption(
+                            "Pre-filled search links (always active for companies like Apple, Chubb, Google, Microsoft, Amazon, LinkedIn, Internshala, and Naukri)."
+                        )
+                        company_links = [lk for lk in portal_links if lk["platform"].endswith("Careers")]
+                        board_links = [lk for lk in portal_links if not lk["platform"].endswith("Careers")]
+
+                        if company_links:
+                            st.markdown("**Company career portals**")
+                            c_cols = st.columns(2)
+                            for i, lk in enumerate(company_links):
+                                c_cols[i % 2].link_button(
+                                    lk["label"],
+                                    url=lk["url"],
+                                    icon=":material/open_in_new:",
+                                    width="stretch",
+                                )
+                        if board_links:
+                            st.space("small")
+                            st.markdown("**Job boards**")
+                            b_cols = st.columns(2)
+                            for i, lk in enumerate(board_links):
+                                b_cols[i % 2].link_button(
+                                    lk["label"],
+                                    url=lk["url"],
+                                    icon=":material/open_in_new:",
+                                    width="stretch",
+                                )
 
     with tab_mock:
         resumes = client.list_resumes()["resumes"]

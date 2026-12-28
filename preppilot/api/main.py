@@ -15,7 +15,9 @@ from preppilot.api.schemas import (
     EvaluationRunRequest,
     GenerateExercisesRequest,
     GenerateQuestionsRequest,
+    JobMatchRequest,
     RelatedTopicsRequest,
+    ResumeReviewRequest,
     RuntimeConfigUpdate,
     SearchRequest,
     StartMockInterviewRequest,
@@ -359,12 +361,72 @@ def create_app(container: AppContainer | None = None) -> FastAPI:
     def list_resumes(request: Request) -> dict:
         return {"resumes": get_c(request).store.list_resumes()}
 
+    @fastapi_app.get("/api/resumes/options")
+    def resume_options() -> dict:
+        from preppilot.interview.resume_reviewer import (
+            TARGET_COMPANIES,
+            TARGET_ROLES,
+        )
+
+        return {
+            "roles": list(TARGET_ROLES),
+            "companies": list(TARGET_COMPANIES),
+        }
+
+    @fastapi_app.delete("/api/resumes/reviews/{review_id}")
+    def delete_resume_review(review_id: str, request: Request) -> dict:
+        deleted = get_c(request).store.delete_resume_review(review_id)
+        if not deleted:
+            raise HTTPException(status_code=404, detail="Resume review not found.")
+        return {"deleted": True, "review_id": review_id}
+
     @fastapi_app.get("/api/resumes/{resume_id}")
     def get_resume(resume_id: str, request: Request) -> dict:
         res = get_c(request).store.get_resume(resume_id)
         if not res:
             raise HTTPException(status_code=404, detail="Resume not found.")
         return res
+
+    @fastapi_app.post("/api/resumes/{resume_id}/review")
+    def review_resume(
+        resume_id: str,
+        payload: ResumeReviewRequest,
+        request: Request,
+    ) -> dict:
+        try:
+            return get_c(request).resume_reviewer.review_resume(
+                resume_id=resume_id,
+                target_role=payload.target_role,
+                target_company=payload.target_company,
+                job_description=payload.job_description,
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @fastapi_app.get("/api/resumes/{resume_id}/reviews")
+    def list_resume_reviews(resume_id: str, request: Request) -> dict:
+        c = get_c(request)
+        if not c.store.get_resume(resume_id):
+            raise HTTPException(status_code=404, detail="Resume not found.")
+        return {"reviews": c.store.list_resume_reviews(resume_id=resume_id)}
+
+    @fastapi_app.post("/api/resumes/{resume_id}/job-matches")
+    def match_resume_jobs(
+        resume_id: str,
+        payload: JobMatchRequest,
+        request: Request,
+    ) -> dict:
+        try:
+            return get_c(request).job_matcher.match_roles_and_jobs(
+                resume_id=resume_id,
+                preferred_level=payload.preferred_level,
+                preferred_location=payload.preferred_location,
+                target_companies=payload.target_companies,
+                include_web_search=payload.include_web_search,
+                limit=payload.limit,
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
 
     @fastapi_app.post("/api/resumes/{resume_id}/reanalyze")
     def reanalyze_resume(resume_id: str, request: Request) -> dict:

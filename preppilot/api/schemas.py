@@ -75,6 +75,20 @@ class SubmitMockAnswerRequest(BaseModel):
     user_answer: str = Field(..., min_length=1)
 
 
+class ResumeReviewRequest(BaseModel):
+    target_role: str = Field(..., min_length=2)
+    target_company: str = "General / Any company"
+    job_description: str = ""
+
+
+class JobMatchRequest(BaseModel):
+    preferred_level: Literal["any", "intern", "entry", "mid"] = "any"
+    preferred_location: str = ""
+    target_companies: list[str] | None = None
+    include_web_search: bool = True
+    limit: int = Field(default=20, ge=1, le=40)
+
+
 class EvaluationRunRequest(BaseModel):
     name: str = "Retrieval Benchmark"
     top_k: int = Field(default=5, ge=1, le=15)
