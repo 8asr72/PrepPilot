@@ -277,7 +277,9 @@ class PrepPilotClient:
         preferred_location: str = "",
         target_companies: list[str] | None = None,
         include_web_search: bool = True,
-        limit: int = 20,
+        max_age_days: int = 0,
+        min_match_score: int = 30,
+        limit: int = 24,
     ) -> dict[str, Any]:
         return self._request(
             "POST",
@@ -287,6 +289,8 @@ class PrepPilotClient:
                 "preferred_location": preferred_location,
                 "target_companies": target_companies,
                 "include_web_search": include_web_search,
+                "max_age_days": max_age_days,
+                "min_match_score": min_match_score,
                 "limit": limit,
             },
         )

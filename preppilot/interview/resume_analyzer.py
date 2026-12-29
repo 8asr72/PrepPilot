@@ -23,11 +23,15 @@ KNOWN_TECHNOLOGIES: tuple[str, ...] = (
     "SQL", "MySQL", "PostgreSQL", "SQLite", "MongoDB", "Redis", "Oracle",
     "Oracle Cloud Infrastructure", "MySQL Workbench", "Jupyter Notebook",
     "FastAPI", "Flask", "Django", "Spring Boot", "Node.js", "Express", "React", "Next.js", "Angular",
-    "Streamlit", "Docker", "Kubernetes", "AWS", "Azure", "GCP", "Linux", "Git", "GitHub Actions",
-    "PyTorch", "TensorFlow", "Scikit-learn", "Pandas", "NumPy", "FAISS", "LangChain",
-    "Sentence Transformers", "HuggingFace", "DistilBERT", "TF-IDF", "Logistic Regression",
-    "LSTM", "CNN", "RNN", "Transformers", "LLMs", "NLP", "RAG", "DBMS", "REST API", "GraphQL",
-    "Kafka", "RabbitMQ", "HTML", "CSS", "Tailwind", "PyMuPDF", "BM25",
+    "Streamlit", "Docker", "Kubernetes", "AWS", "Azure", "GCP", "Linux", "Git", "GitHub", "GitHub Actions",
+    "PyTorch", "TensorFlow", "Keras", "Scikit-learn", "Pandas", "NumPy", "Matplotlib", "Seaborn",
+    "OpenCV", "XGBoost", "LightGBM", "FAISS", "ChromaDB", "Pinecone", "Qdrant", "LangChain", "LlamaIndex",
+    "Sentence Transformers", "HuggingFace", "DistilBERT", "BERT", "spaCy", "NLTK", "TF-IDF",
+    "Logistic Regression", "Random Forest", "SVM", "ResNet-50", "EfficientNet-B3", "MobileNetV3-Large",
+    "LSTM", "CNN", "RNN", "Transformers", "LLMs", "NLP", "RAG", "Cross-Encoder", "RRF", "BM25",
+    "Hybrid Retrieval", "Groq API", "Vision OCR", "Whisper", "Speech-to-Text", "Text-to-Speech",
+    "DBMS", "REST API", "GraphQL", "pytest", "VS Code", "Postman", "IoT",
+    "Kafka", "RabbitMQ", "HTML", "CSS", "Tailwind", "PyMuPDF",
     "Chrome Extension", "DOM Manipulation",
 )
 
@@ -36,17 +40,58 @@ TECH_ALIASES: dict[str, str] = {
     "fast api": "FastAPI",
     "large language models": "LLMs",
     "llm": "LLMs",
+    "restful api": "REST API",
+    "restful apis": "REST API",
+    "rest apis": "REST API",
+    "sentence transformer": "Sentence Transformers",
+    "sentence-transformers": "Sentence Transformers",
+    "cnns": "CNN",
+    "convolutional neural network": "CNN",
+    "convolutional neural networks": "CNN",
+    "resnet": "ResNet-50",
+    "efficientnet": "EfficientNet-B3",
+    "mobilenet": "MobileNetV3-Large",
+    "mobilenetv3": "MobileNetV3-Large",
+    "retrieval-augmented generation": "RAG",
+    "hybrid search": "Hybrid Retrieval",
+    "cross-encoder reranking": "Cross-Encoder",
+    "reciprocal rank fusion": "RRF",
+    "scikit learn": "Scikit-learn",
+    "sklearn": "Scikit-learn",
+    "spacy": "spaCy",
+    "hugging face": "HuggingFace",
+    "git & github": "GitHub",
+    "groq": "Groq API",
+    "internet of things": "IoT",
+    "stt": "Speech-to-Text",
+    "tts": "Text-to-Speech",
+    "py.test": "pytest",
+    "mysql (schema design": "MySQL",
+    "normalization, transactions)": "DBMS",
 }
 
 CORE_SKILLS: tuple[str, ...] = (
     "Data Structures", "Algorithms", "DSA", "OOP", "OOPS", "Object-Oriented Programming",
-    "System Design", "Database Design", "Operating System", "Operating Systems",
-    "Computer Networks", "Time and Space Complexity", "Data Analysis",
-    "Data Preprocessing", "Exploratory Data Analysis", "Model Evaluation",
-    "Regression", "Classification", "Artificial Intelligence", "Generative AI",
-    "Prompt Engineering", "Machine Learning", "Deep Learning", "Natural Language Processing",
+    "System Design", "Database Design", "Schema Design", "Normalization", "Transactions",
+    "Operating System", "Operating Systems", "Computer Networks", "Time and Space Complexity",
+    "Data Analysis", "Data Preprocessing", "Exploratory Data Analysis", "Model Evaluation",
+    "Regression", "Classification", "Stacking Ensemble", "Ensemble Learning", "Explainability",
+    "Artificial Intelligence", "Generative AI", "Prompt Engineering", "Machine Learning",
+    "Deep Learning", "Natural Language Processing", "Computer Vision",
+    "Image Classification", "Vector Stores", "Semantic Search", "Information Retrieval",
     "Event-Driven Architecture", "Unit Testing", "CI/CD", "Agile", "Problem Solving",
     "Debugging", "API Development", "Cloud Computing", "Microservices", "Multithreading",
+)
+
+# Infer well-established umbrella skills directly evidenced by specific tools/projects.
+_IMPLIED_CONCEPTS: tuple[tuple[tuple[str, ...], str], ...] = (
+    (("PyTorch", "TensorFlow", "Keras", "ResNet-50", "EfficientNet-B3", "MobileNetV3-Large", "CNN", "LSTM", "RNN"), "Deep Learning"),
+    (("ResNet-50", "EfficientNet-B3", "MobileNetV3-Large", "OpenCV", "image dataset", "multi-class image"), "Computer Vision"),
+    (("DistilBERT", "BERT", "spaCy", "NLTK", "TF-IDF", "NLP", "misinformation"), "Natural Language Processing"),
+    (("RAG", "FAISS", "BM25", "Cross-Encoder", "Sentence Transformers", "RRF", "Hybrid Retrieval"), "Information Retrieval"),
+    (("pytest",), "Unit Testing"),
+    (("FastAPI", "Flask", "Django", "Spring Boot", "REST API"), "API Development"),
+    (("Data Structures", "Algorithms"), "DSA"),
 )
 
 _NON_NAME_HEADINGS = (
@@ -108,8 +153,17 @@ def _match_techs(text: str) -> list[str]:
     found: list[str] = []
     seen: set[str] = set()
     for tech in KNOWN_TECHNOLOGIES:
-        pattern = rf"(?<![A-Za-z0-9]){re.escape(tech.lower())}(?![A-Za-z0-9])"
-        if re.search(pattern, lower) and tech not in seen:
+        if tech == "C":
+            matched = bool(
+                re.search(
+                    r"(?<![A-Za-z0-9+])C(?:\s*[,;/)]|\s+programming|\s+language|\s+and\s+C\+\+|\s*$)",
+                    text,
+                )
+            )
+        else:
+            pattern = rf"(?<![A-Za-z0-9]){re.escape(tech.lower())}(?![A-Za-z0-9])"
+            matched = bool(re.search(pattern, lower))
+        if matched and tech not in seen:
             found.append(tech)
             seen.add(tech)
     for alias, canonical in TECH_ALIASES.items():
@@ -209,7 +263,11 @@ def _parse_experience(lines: list[str]) -> list[dict[str, Any]]:
                 ).strip()
             continue
         if len(ln) <= 105:
-            experience.append({"role": ln, "organization": "", "highlights": []})
+            if "|" in ln:
+                left_part, right_part = [p.strip() for p in ln.split("|", 1)]
+                experience.append({"role": left_part, "organization": right_part, "highlights": []})
+            else:
+                experience.append({"role": ln, "organization": "", "highlights": []})
             in_bullet = False
         elif experience:
             experience[-1]["highlights"].append(ln)
@@ -233,7 +291,12 @@ def _heuristic_extract_resume(
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     """Deterministic regex/section-based fallback extractor when Groq API is offline or fails."""
     normalized_text = clean_text(text)
-    lines = [ln.strip() for ln in normalized_text.splitlines() if ln.strip()]
+    has_image_header = "[Header banner image text]" in normalized_text
+    lines = [
+        ln.strip()
+        for ln in normalized_text.splitlines()
+        if ln.strip() and ln.strip() != "[Header banner image text]"
+    ]
     candidate_name = _extract_candidate_name(lines)
 
     found_techs = _match_techs(normalized_text)
@@ -247,6 +310,15 @@ def _heuristic_extract_resume(
             if canon not in seen_skills:
                 found_skills.append(canon)
                 seen_skills.add(canon)
+
+    # Add strongly evidenced umbrella concepts (e.g. ResNet/PyTorch -> Deep Learning, Computer Vision)
+    tech_set_low = {t.lower() for t in found_techs}
+    for triggers, umbrella in _IMPLIED_CONCEPTS:
+        if umbrella not in seen_skills and any(
+            tr.lower() in tech_set_low or tr.lower() in lower for tr in triggers
+        ):
+            found_skills.append(umbrella)
+            seen_skills.add(umbrella)
 
     sections: dict[str, list[str]] = {
         "education": [],
@@ -284,6 +356,7 @@ def _heuristic_extract_resume(
         "experience": experience,
         "certifications": certifications[:8],
         "achievements": achievements[:8],
+        "has_image_header": has_image_header,
         "extraction_provider": "offline_heuristic",
     }
     if extraction_error:

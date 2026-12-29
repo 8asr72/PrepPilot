@@ -86,7 +86,9 @@ class JobMatchRequest(BaseModel):
     preferred_location: str = ""
     target_companies: list[str] | None = None
     include_web_search: bool = True
-    limit: int = Field(default=20, ge=1, le=40)
+    max_age_days: int = Field(default=0, ge=0, le=365)
+    min_match_score: int = Field(default=30, ge=0, le=95)
+    limit: int = Field(default=24, ge=1, le=40)
 
 
 class EvaluationRunRequest(BaseModel):

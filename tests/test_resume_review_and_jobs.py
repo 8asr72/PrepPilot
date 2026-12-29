@@ -150,9 +150,9 @@ def test_role_matching_and_zero_hallucination_live_jobs(container: AppContainer)
                 "snippet": "Python PyTorch NLP machine learning internship at Apple.",
             },
             {
-                "title": "Software Engineer - Chubb",
+                "title": "Software Engineer Intern - Chubb",
                 "url": "https://careers.chubb.com/global/en/job/CHUBB123/software-engineer",
-                "snippet": "Python Java SQL FastAPI software engineer.",
+                "snippet": "Python Java SQL FastAPI software engineer intern.",
             },
             {
                 "title": "Random Blog Post About Careers",
@@ -273,3 +273,257 @@ def test_groq_tpd_skips_retry_and_falls_back_to_backup_model() -> None:
     assert resp.text == "OK fallback"
     assert resp.model == "openai/gpt-oss-20b"
     assert attempted_models == ["openai/gpt-oss-120b", "openai/gpt-oss-20b"]
+
+
+def test_generate_json_uses_json_mode_low_reasoning_and_backup_on_empty() -> None:
+    import types
+
+    from preppilot.config import Settings
+    from preppilot.llm.groq_client import GroqLLMClient
+
+    seen_calls: list[dict] = []
+
+    class FakeCompletions:
+        def create(self, **kwargs):
+            seen_calls.append(kwargs)
+            # Simulate gpt-oss returning empty content after reasoning
+            if kwargs["model"] == "openai/gpt-oss-20b":
+                return types.SimpleNamespace(
+                    choices=[types.SimpleNamespace(message=types.SimpleNamespace(content=""))],
+                    usage=types.SimpleNamespace(prompt_tokens=10, completion_tokens=5),
+                )
+            return types.SimpleNamespace(
+                choices=[types.SimpleNamespace(message=types.SimpleNamespace(content='{"ok": true}'))],
+                usage=types.SimpleNamespace(prompt_tokens=10, completion_tokens=5),
+            )
+
+    llm = GroqLLMClient(Settings(groq_api_key="test-key", groq_model="openai/gpt-oss-20b"))
+    llm._client = types.SimpleNamespace(chat=types.SimpleNamespace(completions=FakeCompletions()))
+
+    parsed, resp = llm.generate_json(prompt="Return JSON status", max_tokens=4096)
+    assert parsed == {"ok": True}
+    assert resp.model == "llama-3.1-8b-instant"
+    assert seen_calls[0]["response_format"] == {"type": "json_object"}
+    assert seen_calls[0]["reasoning_effort"] == "low"
+    assert seen_calls[1]["model"] == "llama-3.1-8b-instant"
+    assert seen_calls[1]["response_format"] == {"type": "json_object"}
+
+
+def test_job_matcher_rejects_irrelevant_stale_wrong_location_and_senior_jobs(
+    container: AppContainer,
+) -> None:
+    from datetime import datetime, timedelta, timezone
+
+    res = container.resumes.analyze_bytes(
+        filename="ashishsingh_ml.txt", content=_ML_STUDENT_RESUME
+    )
+    fresh = (datetime.now(timezone.utc) - timedelta(days=3)).strftime("%Y-%m-%d")
+    stale = (datetime.now(timezone.utc) - timedelta(days=200)).strftime("%Y-%m-%d")
+
+    noisy_ats = [
+        # SHOULD PASS: active, India, intern, real ML/AI + Python/PyTorch/SQL skills
+        {
+            "title": "Machine Learning Engineer Intern",
+            "company": "Databricks",
+            "location": "Bengaluru, India",
+            "url": "https://boards.greenhouse.io/databricks/jobs/111",
+            "source": "Greenhouse ATS",
+            "source_type": "live_ats",
+            "posted_at": fresh,
+            "description": "Python PyTorch NLP SQL RAG machine learning internship.",
+        },
+        # SHOULD PASS: active, Remote global, SDE Intern
+        {
+            "title": "Software Development Engineer Intern",
+            "company": "Razorpay",
+            "location": "Remote",
+            "url": "https://boards.greenhouse.io/razorpay/jobs/222",
+            "source": "Greenhouse ATS",
+            "source_type": "live_ats",
+            "posted_at": fresh,
+            "description": "Java Python FastAPI SQL DSA backend development.",
+        },
+        # REJECT: Accounting / finance / audit / risk non-tech roles
+        {
+            "title": "Accounting Intern",
+            "company": "Coinbase",
+            "location": "Bengaluru, India",
+            "url": "https://boards.greenhouse.io/coinbase/jobs/333",
+            "source": "Greenhouse ATS",
+            "source_type": "live_ats",
+            "posted_at": fresh,
+            "description": "Accounting and audit spreadsheets.",
+        },
+        {
+            "title": "Global Collections Analyst Intern",
+            "company": "Dropbox",
+            "location": "India",
+            "url": "https://boards.greenhouse.io/dropbox/jobs/444",
+            "source": "Greenhouse ATS",
+            "source_type": "live_ats",
+            "posted_at": fresh,
+            "description": "Collections and finance operations.",
+        },
+        # REJECT: Wrong location (Berlin / Remote - USA)
+        {
+            "title": "AI/ML Intern",
+            "company": "Stripe",
+            "location": "Remote - USA",
+            "url": "https://boards.greenhouse.io/stripe/jobs/555",
+            "source": "Greenhouse ATS",
+            "source_type": "live_ats",
+            "posted_at": fresh,
+            "description": "Python PyTorch ML intern.",
+        },
+        {
+            "title": "Software Engineer Python (Mid/Senior)",
+            "company": "momox",
+            "location": "Berlin, Germany",
+            "url": "https://www.arbeitnow.com/jobs/momox-1",
+            "source": "Arbeitnow",
+            "source_type": "live_ats",
+            "posted_at": fresh,
+            "description": "Python FastAPI Docker SQL.",
+        },
+        # REJECT: Stale posting (200 days old)
+        {
+            "title": "Machine Learning Intern",
+            "company": "OldCorp",
+            "location": "Hyderabad, India",
+            "url": "https://boards.greenhouse.io/oldcorp/jobs/666",
+            "source": "Greenhouse ATS",
+            "source_type": "live_ats",
+            "posted_at": stale,
+            "description": "Python PyTorch NLP ML.",
+        },
+        # REJECT: Mid/Senior in intern mode even if in India
+        {
+            "title": "Senior Backend Engineer (Python)",
+            "company": "Rubrik",
+            "location": "Bengaluru, India",
+            "url": "https://boards.greenhouse.io/rubrik/jobs/777",
+            "source": "Greenhouse ATS",
+            "source_type": "live_ats",
+            "posted_at": fresh,
+            "description": "Python FastAPI Docker SQL.",
+        },
+        # REJECT: Single-letter 'C' false positive + zero real skill hits
+        {
+            "title": "Software Engineer Intern",
+            "company": "NoSkillsCo",
+            "location": "India",
+            "url": "https://boards.greenhouse.io/noskills/jobs/888",
+            "source": "Greenhouse ATS",
+            "source_type": "live_ats",
+            "posted_at": fresh,
+            "description": "Work in track C team on internal tooling.",
+        },
+    ]
+
+    container.job_matcher._fetch_live_ats_jobs = lambda: (noisy_ats, ["MockATS"])  # type: ignore[method-assign]
+    out = container.job_matcher.match_roles_and_jobs(
+        resume_id=res["resume_id"],
+        preferred_level="intern",
+        preferred_location="India",
+        include_web_search=False,
+        max_age_days=60,
+        min_match_score=35,
+    )
+    titles = [j["title"] for j in out["live_jobs"]]
+    assert titles == [
+        "Machine Learning Engineer Intern",
+        "Software Development Engineer Intern",
+    ]
+    # Verify per-job role labeling is NOT blindly stamped as 'AI/ML Intern' for SDE
+    by_title = {j["title"]: j for j in out["live_jobs"]}
+    assert "Software Development" in by_title["Software Development Engineer Intern"]["matched_role"] or "Software" in by_title["Software Development Engineer Intern"]["matched_role"]
+    assert by_title["Machine Learning Engineer Intern"]["status"] == "Active · 3d ago"
+    assert "C" not in by_title["Machine Learning Engineer Intern"]["matched_skills"]
+
+
+def test_real_ashish_ml_resume_top10_profiles_glassdoor_and_equivalence(
+    container: AppContainer,
+) -> None:
+    # Mirrors the actual content of AshishSingh_ML.pdf (incl. image header marker, CNNs, ResNet-50, Docker, spaCy, RAG)
+    real_pdf_text = (
+        "[Header banner image text]\n"
+        "Ashish Singh Baisa\n"
+        "+91 9110702572 | 8ashishsinghrajput72@gmail.com | Linkedin.com | 8asr72\n\n"
+        "EDUCATION QUALIFICATIONS\n"
+        "S. No Qualification Institute Board / University Year GPA/Percentage\n"
+        "1 B. Tech VNRVJIET JNTUH 2023-27 8.99\n"
+        "TECHNICAL SKILLS\n"
+        "Programming languages Python, C, Java\n"
+        "CS Fundamentals OOP, Data Structures & Algorithms, DBMS, Operating Systems, Computer Networks.\n"
+        "Databases & Vector Stores SQL, MySQL (schema design, normalization, transactions), SQLite, FAISS\n"
+        "AI / ML & NLP RAG, Hybrid Retrieval (BM25, RRF, Cross-Encoder Reranking), Transformers (DistilBERT), "
+        "NLP (spaCy, TF-IDF), Logistic Regression, CNNs, Groq API (LLM, Vision OCR, Whisper)\n"
+        "Tools & Frameworks FastAPI, Flask, Streamlit, RESTful APIs, PyMuPDF, pytest, Git & GitHub (CI/CD), Docker, VS Code\n"
+        "TECHNICAL PROJECTS\n"
+        "PrepPilot — AI-Powered Technical Interview Preparation Platform\n"
+        "- Built an end-to-end RAG study assistant using Python, FastAPI, Streamlit, SQLite, and the Groq API.\n"
+        "- Added retrieval evaluation (Precision@K, Recall@K, MRR) and model evaluation.\n"
+        "Lume — Voice-Guided Web Accessibility Assistant\n"
+        "- Built a Python/Flask backend powering a voice-guided Chrome extension.\n"
+        "Fake News Detection & Verification Tool | Infosys Springboard\n"
+        "- Built an NLP misinformation pipeline combining TF-IDF, Logistic Regression, spaCy, DistilBERT, and Sentence Transformer embeddings.\n"
+        "EXPERIENCE\n"
+        "ML Intern (Aquaculture) | Sentiental (3 months)\n"
+        "- Training a stacking ensemble of CNNs (ResNet-50, EfficientNet-B3, MobileNetV3-Large) in PyTorch on an 8-class image dataset during model evaluation.\n"
+    ).encode("utf-8")
+
+    res = container.resumes.analyze_bytes(filename="AshishSingh_ML.txt", content=real_pdf_text)
+    parsed = res["parsed"]
+    assert parsed["has_image_header"] is True
+    assert parsed["candidate_name"] == "Ashish Singh Baisa"
+    assert "PyTorch" in parsed["technologies"]
+    assert "Docker" in parsed["technologies"]
+    assert "spaCy" in parsed["technologies"]
+    assert "ResNet-50" in parsed["technologies"]
+    assert "EfficientNet-B3" in parsed["technologies"]
+    assert "Deep Learning" in parsed["skills"]
+    assert "Computer Vision" in parsed["skills"]
+    assert parsed["experience"][0]["organization"] == "Sentiental (3 months)"
+
+    # Equivalence check: PyTorch fulfills PyTorch/TensorFlow without unfair penalty
+    rev = container.resume_reviewer.review_resume(
+        resume_id=res["resume_id"],
+        target_role="AI/ML Intern",
+        target_company="Apple",
+    )
+    assert rev["ats_score"] >= 70
+    struct_issues = " ".join(rev["review"]["sections"]["structure"]["issues"]).lower()
+    assert "image banner" in struct_issues
+    missing_low = [s.lower() for s in rev["review"]["sections"]["technical_skills"]["missing"]]
+    assert "tensorflow" not in missing_low
+
+    # Top 10 profiles + Glassdoor URL extraction & active search links
+    container.job_matcher._fetch_live_ats_jobs = lambda: ([], [])  # type: ignore[method-assign]
+    container.llm.api_key = "test-key"
+    container.llm.web_search = lambda **kwargs: {  # type: ignore[method-assign]
+        "text": "results",
+        "verified_results": [
+            {
+                "title": "Acme AI hiring AI/ML Intern in Hyderabad | Glassdoor",
+                "url": "https://www.glassdoor.co.in/job-listing/ai-ml-intern-acme-ai-JV_IC2865319.htm?jl=123456",
+                "snippet": "Python PyTorch NLP RAG machine learning intern Hyderabad.",
+            }
+        ],
+        "model": "openai/gpt-oss-120b",
+        "provider": "groq_browser_search",
+        "latency_ms": 90.0,
+    }
+    jm = container.job_matcher.match_roles_and_jobs(
+        resume_id=res["resume_id"],
+        preferred_level="intern",
+        preferred_location="India",
+        include_web_search=True,
+        max_age_days=0,
+        min_match_score=30,
+    )
+    assert len(jm["recommended_roles"]) == 10
+    top_roles = [r["role"] for r in jm["recommended_roles"][:6]]
+    assert "AI/ML Intern" in top_roles
+    assert any("NLP" in r or "Generative AI" in r or "Computer Vision" in r for r in top_roles)
+    assert "Glassdoor" in jm["recommended_roles"][0]["search_links"]
+    assert any(j["source"] == "Glassdoor" and j["company"] == "Acme AI" for j in jm["live_jobs"])

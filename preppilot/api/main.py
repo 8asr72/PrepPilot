@@ -423,6 +423,8 @@ def create_app(container: AppContainer | None = None) -> FastAPI:
                 preferred_location=payload.preferred_location,
                 target_companies=payload.target_companies,
                 include_web_search=payload.include_web_search,
+                max_age_days=payload.max_age_days,
+                min_match_score=payload.min_match_score,
                 limit=payload.limit,
             )
         except KeyError as exc:

@@ -226,30 +226,65 @@ class GroqLLMClient:
         system_prompt: str = "You are PrepPilot, a precise technical interview assistant.",
         temperature: float | None = None,
         max_tokens: int | None = None,
+        response_format: dict[str, Any] | None = None,
+        reasoning_effort: str | None = None,
+        model_override: str | None = None,
     ) -> LLMResponse:
         """Send a chat completion request to Groq API with retry/backoff and TPD fallback."""
         client = self._get_client()
-        candidates = [self.model, *self._fallback_models(self.model)]
+        primary = model_override or self.model
+        candidates = [primary, *self._fallback_models(primary)]
         last_exc: Exception | None = None
         for idx, model_id in enumerate(candidates):
             t0 = time.perf_counter()
+            req_kwargs: dict[str, Any] = {
+                "model": model_id,
+                "messages": [
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": prompt},
+                ],
+                "temperature": (
+                    temperature if temperature is not None else self.settings.groq_temperature
+                ),
+                "max_tokens": (
+                    max_tokens if max_tokens is not None else self.settings.groq_max_tokens
+                ),
+            }
+            if response_format is not None:
+                req_kwargs["response_format"] = response_format
+            eff = reasoning_effort
+            if eff is None and response_format is not None and "gpt-oss" in model_id.lower():
+                # Keep reasoning compact on structured JSON calls so output isn't truncated.
+                eff = "low"
+            if eff is not None and "gpt-oss" in model_id.lower():
+                req_kwargs["reasoning_effort"] = eff
+
             try:
-                completion = call_with_retry(
-                    lambda m=model_id: client.chat.completions.create(
-                        model=m,
-                        messages=[
-                            {"role": "system", "content": system_prompt},
-                            {"role": "user", "content": prompt},
-                        ],
-                        temperature=(
-                            temperature if temperature is not None else self.settings.groq_temperature
-                        ),
-                        max_tokens=(
-                            max_tokens if max_tokens is not None else self.settings.groq_max_tokens
-                        ),
-                    ),
-                    max_retries=self.max_retries,
-                )
+                try:
+                    completion = call_with_retry(
+                        lambda kw=req_kwargs: client.chat.completions.create(**kw),
+                        max_retries=self.max_retries,
+                    )
+                except Exception as inner_exc:
+                    msg_low = str(inner_exc).lower()
+                    # Gracefully drop optional JSON/reasoning params if a model rejects them.
+                    if (
+                        "response_format" in req_kwargs or "reasoning_effort" in req_kwargs
+                    ) and any(
+                        tok in msg_low
+                        for tok in ("response_format", "reasoning_effort", "json_validate_failed", "unsupported")
+                    ):
+                        clean_kwargs = {
+                            k: v
+                            for k, v in req_kwargs.items()
+                            if k not in ("response_format", "reasoning_effort")
+                        }
+                        completion = call_with_retry(
+                            lambda kw=clean_kwargs: client.chat.completions.create(**kw),
+                            max_retries=self.max_retries,
+                        )
+                    else:
+                        raise
                 latency_ms = (time.perf_counter() - t0) * 1000.0
                 text = (completion.choices[0].message.content or "").strip()
                 usage = getattr(completion, "usage", None)
@@ -282,14 +317,50 @@ class GroqLLMClient:
         temperature: float = 0.1,
         max_tokens: int | None = None,
     ) -> tuple[dict[str, Any] | None, LLMResponse]:
-        """Request structured JSON output from Groq and parse it safely."""
+        """Request structured JSON output from Groq, enforcing JSON mode and fallback on empty/bad JSON."""
+        if "json" not in system_prompt.lower() and "json" not in prompt.lower():
+            system_prompt = system_prompt + " Output valid JSON."
         response = self.generate(
             prompt=prompt,
             system_prompt=system_prompt,
             temperature=temperature,
             max_tokens=max_tokens,
+            response_format={"type": "json_object"},
         )
-        return parse_json_object(response.text), response
+        parsed = parse_json_object(response.text)
+        if parsed is not None:
+            return parsed, response
+
+        # Fallback once to a non-reasoning / alternate model when a model returns empty or truncated JSON.
+        backup_candidates = [
+            m
+            for m in ("llama-3.1-8b-instant", "openai/gpt-oss-20b")
+            if m.lower() != response.model.lower()
+        ]
+        if backup_candidates:
+            backup = backup_candidates[0]
+            logger.warning(
+                "Model '%s' returned empty/non-JSON output (%d chars); retrying JSON generation on '%s'.",
+                response.model,
+                len(response.text),
+                backup,
+            )
+            try:
+                retry_resp = self.generate(
+                    prompt=prompt,
+                    system_prompt=system_prompt,
+                    temperature=temperature,
+                    max_tokens=max_tokens,
+                    response_format={"type": "json_object"},
+                    model_override=backup,
+                )
+                retry_parsed = parse_json_object(retry_resp.text)
+                if retry_parsed is not None:
+                    return retry_parsed, retry_resp
+                return None, retry_resp
+            except Exception as exc:
+                logger.warning("Backup JSON generation on '%s' failed: %s", backup, exc)
+        return None, response
 
     def transcribe_image(
         self,

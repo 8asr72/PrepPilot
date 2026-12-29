@@ -1299,14 +1299,44 @@ elif page == "Resume and mock interview":
                 "Custom company...",
             ]
 
+        with st.container(border=True):
+            st.subheader("Upload a resume or pick an existing one")
+            ru1, ru2 = st.columns([3.5, 1.5], vertical_alignment="bottom")
+            rev_upload = ru1.file_uploader(
+                "Upload another resume to review (PDF, DOCX, TXT, or MD)",
+                type=["pdf", "docx", "txt", "md"],
+                key="rev_uploader",
+            )
+            with ru2:
+                if st.button(
+                    "Upload and select",
+                    icon=":material/upload_file:",
+                    disabled=rev_upload is None,
+                    width="stretch",
+                    key="rev_upload_btn",
+                ):
+                    with st.spinner("Parsing uploaded resume..."):
+                        try:
+                            new_rev_res = client.upload_resume(
+                                filename=rev_upload.name, content=rev_upload.getvalue()
+                            )
+                            st.session_state["rev_resume_select"] = new_rev_res["resume_id"]
+                            st.success(f"Uploaded and selected {new_rev_res['filename']}.")
+                            st.rerun()
+                        except Exception as exc:
+                            st.error(str(exc), icon=":material/error:")
+
         resumes_rev = client.list_resumes()["resumes"]
         if not resumes_rev:
             st.info(
-                "Upload a resume in the Resume analyzer tab (or click Load sample there) before running an ATS review.",
+                "Upload a resume above (or load the sample resume in Resume analyzer) before running an ATS review.",
                 icon=":material/info:",
             )
         else:
-            rm_rev = {r["resume_id"]: r["filename"] for r in resumes_rev}
+            rm_rev = {
+                r["resume_id"]: f"{r['filename']} ({r['created_at'][:10]} · {r['resume_id'][-4:]})"
+                for r in resumes_rev
+            }
             with st.container(border=True):
                 st.subheader("Target role and company")
                 rv1, rv2, rv3 = st.columns([1.8, 1.5, 1.5], vertical_alignment="bottom")
@@ -1361,6 +1391,9 @@ elif page == "Resume and mock interview":
                     disabled=not final_role or not final_company,
                     key="rev_run_btn",
                 )
+                st.caption(
+                    "Click 'Review resume and score ATS' after changing the role, company, or resume to generate a new review."
+                )
 
             if run_rev_btn:
                 with st.spinner(f"Reviewing resume for {final_role} at {final_company}..."):
@@ -1372,6 +1405,7 @@ elif page == "Resume and mock interview":
                             job_description=jd_text,
                         )
                         st.session_state["last_resume_review"] = created_rev
+                        st.session_state["rev_history_select"] = created_rev["review_id"]
                         st.rerun()
                     except Exception as exc:
                         st.error(str(exc), icon=":material/error:")
@@ -1385,6 +1419,8 @@ elif page == "Resume and mock interview":
                     )
                     for rv in saved_reviews
                 }
+                if st.session_state.get("rev_history_select") not in rev_map:
+                    st.session_state.pop("rev_history_select", None)
                 sr1, sr2 = st.columns([4, 1], vertical_alignment="bottom")
                 sel_rev_id = sr1.selectbox(
                     "Saved reviews for this resume",
@@ -1406,6 +1442,19 @@ elif page == "Resume and mock interview":
                             st.error(str(exc), icon=":material/error:")
 
                 active_rev = next(rv for rv in saved_reviews if rv["review_id"] == sel_rev_id)
+                if (
+                    final_role
+                    and final_company
+                    and (
+                        active_rev["target_role"] != final_role
+                        or active_rev["target_company"] != final_company
+                    )
+                ):
+                    st.info(
+                        f"Showing saved review for **{active_rev['target_role']} at {active_rev['target_company']}**. "
+                        f"Click **Review resume and score ATS** above to evaluate for **{final_role} at {final_company}**.",
+                        icon=":material/info:",
+                    )
                 body = active_rev["review"]
                 secs = body.get("sections", {})
                 skills_sec = secs.get("technical_skills", {})
@@ -1554,6 +1603,7 @@ elif page == "Resume and mock interview":
                             new_res = client.upload_resume(
                                 filename=j_upload.name, content=j_upload.getvalue()
                             )
+                            st.session_state["jobs_resume_select"] = new_res["resume_id"]
                             st.session_state["last_job_matches"] = None
                             st.success(f"Uploaded and analyzed {new_res['filename']}.")
                             st.rerun()
@@ -1564,7 +1614,10 @@ elif page == "Resume and mock interview":
         if not resumes_jobs:
             st.caption("Upload a resume above (or load the sample resume in Resume analyzer) to discover suitable roles and live job openings.")
         else:
-            rm_jobs = {r["resume_id"]: r["filename"] for r in resumes_jobs}
+            rm_jobs = {
+                r["resume_id"]: f"{r['filename']} ({r['created_at'][:10]} · {r['resume_id'][-4:]})"
+                for r in resumes_jobs
+            }
             with st.container(border=True):
                 jc1, jc2, jc3, jc4 = st.columns([2.2, 1.3, 1.6, 1.7], vertical_alignment="bottom")
                 job_resume_id = jc1.selectbox(
@@ -1578,8 +1631,8 @@ elif page == "Resume and mock interview":
                     options=["any", "intern", "entry", "mid"],
                     format_func=lambda lv: {
                         "any": "Auto-detect",
-                        "intern": "Intern",
-                        "entry": "Entry / New grad",
+                        "intern": "Intern / Student",
+                        "entry": "Fresher / Entry-level",
                         "mid": "Mid-level",
                     }[lv],
                     key="jobs_level",
@@ -1587,7 +1640,7 @@ elif page == "Resume and mock interview":
                 pref_loc = jc3.text_input(
                     "Preferred location",
                     value="India",
-                    placeholder="e.g. India, Remote, Bengaluru, US",
+                    placeholder="e.g. India, Remote, Hyderabad, Bengaluru",
                     key="jobs_location",
                 )
                 target_comp_raw = jc4.text_input(
@@ -1595,25 +1648,32 @@ elif page == "Resume and mock interview":
                     placeholder="e.g. Apple, Chubb, Google",
                     key="jobs_target_companies",
                 )
-                opt_l, opt_r = st.columns([3, 1.5], vertical_alignment="bottom")
-                use_web = opt_l.toggle(
-                    "Include live web search via Groq (finds active openings at Apple, Chubb, Google, etc.)",
+                jf1, jf2 = st.columns([2.0, 2.2], vertical_alignment="bottom")
+                min_match = jf1.slider(
+                    "Minimum relevance (%)",
+                    20,
+                    80,
+                    30,
+                    5,
+                    key="jobs_min_match",
+                )
+                use_web = jf2.toggle(
+                    "Live web search (Glassdoor, LinkedIn, Naukri, company sites)",
                     value=True,
-                    help="Uses Groq built-in browser_search when GROQ_API_KEY is configured. Only verified tool URLs are shown.",
+                    help="Runs focused Groq browser_search queries across Glassdoor, LinkedIn, Naukri, Internshala, and official career sites (verified URLs only).",
                     key="jobs_use_web",
                 )
-                with opt_r:
-                    find_jobs_btn = st.button(
-                        "Match roles and live jobs",
-                        type="primary",
-                        icon=":material/work_outline:",
-                        width="stretch",
-                        key="jobs_find_btn",
-                    )
+                find_jobs_btn = st.button(
+                    "Get Top 10 job profiles and active applications",
+                    type="primary",
+                    icon=":material/work_outline:",
+                    width="stretch",
+                    key="jobs_find_btn",
+                )
 
             if find_jobs_btn:
                 target_list = [c.strip() for c in target_comp_raw.split(",") if c.strip()] or None
-                with st.spinner("Matching roles and fetching live active job links..."):
+                with st.spinner("Ranking Top 10 job profiles and searching Glassdoor, web, and ATS boards..."):
                     try:
                         match_res = client.match_resume_jobs(
                             resume_id=job_resume_id,
@@ -1621,6 +1681,8 @@ elif page == "Resume and mock interview":
                             preferred_location=pref_loc,
                             target_companies=target_list,
                             include_web_search=use_web,
+                            max_age_days=0,
+                            min_match_score=int(min_match),
                             limit=24,
                         )
                         st.session_state["last_job_matches"] = match_res
@@ -1630,11 +1692,10 @@ elif page == "Resume and mock interview":
             job_data = st.session_state.get("last_job_matches")
             if job_data and job_data.get("resume_id") == job_resume_id:
                 with st.container(border=True):
-                    st.subheader("Recommended roles for this resume")
+                    st.subheader("Top 10 matching job profiles")
                     st.caption(
-                        f"Matcher: {job_data.get('recommendation_provider', 'unknown')}  |  "
-                        f"Inferred level: {job_data.get('inferred_level', 'entry')}  |  "
-                        f"Scanned {job_data.get('live_jobs_total_scanned', 0)} live listings from "
+                        f"Level: {job_data.get('inferred_level', 'entry')}  |  "
+                        f"Scanned {job_data.get('live_jobs_total_scanned', 0)} active listings from "
                         f"{len(job_data.get('active_sources', []))} source(s)"
                     )
                     st.markdown(job_data.get("profile_summary", ""))
@@ -1643,7 +1704,10 @@ elif page == "Resume and mock interview":
                         with st.container(border=True):
                             rl, rr = st.columns([4, 1], vertical_alignment="center")
                             rl.markdown(f"**{rank_idx}. {rec['role']}**")
-                            rr.badge(f"{rec['match_score']}% match", color="green" if rec["match_score"] >= 70 else "blue")
+                            rr.badge(
+                                f"{rec['match_score']}% match",
+                                color="green" if rec["match_score"] >= 65 else ("blue" if rec["match_score"] >= 45 else "orange"),
+                            )
                             st.progress(
                                 max(0.0, min(1.0, float(rec["match_score"]) / 100.0)),
                                 text=f"Level: {str(rec.get('level', 'entry')).capitalize()}  |  {rec.get('why_it_fits', '')}",
@@ -1652,14 +1716,31 @@ elif page == "Resume and mock interview":
                                 st.caption("Matched skills: " + ", ".join(rec["matched_skills"]))
                             if rec.get("missing_skills"):
                                 st.caption("Skills to strengthen: " + ", ".join(rec["missing_skills"]))
+                            role_links = rec.get("search_links") or {}
+                            if role_links:
+                                link_row = st.container(horizontal=True, gap="xxsmall")
+                                for plat, p_url in role_links.items():
+                                    link_row.link_button(
+                                        plat,
+                                        url=p_url,
+                                        icon=":material/open_in_new:",
+                                    )
 
                 live_jobs = job_data.get("live_jobs", [])
+                fa = job_data.get("filters_applied", {})
                 with st.container(border=True):
-                    st.subheader("Live active job openings")
+                    st.subheader("Active matching job applications")
+                    st.caption(
+                        f"Filters: Level = {fa.get('level', 'auto')}  |  "
+                        f"Location = {fa.get('location', 'Any')}  |  "
+                        f"Min match = {fa.get('min_match_score', 30)}%"
+                    )
                     if not live_jobs:
-                        st.caption(
-                            "No direct ATS postings returned right now (check internet access or broaden location/companies). "
-                            "Use the verified live career portal search links below."
+                        st.info(
+                            "No direct ATS/web postings passed the relevance filter right now. "
+                            "Use the direct **Glassdoor / LinkedIn / Naukri / Internshala** buttons on each of the Top 10 job profiles above "
+                            "(or ensure `GROQ_API_KEY` is configured and **Live web search** is enabled).",
+                            icon=":material/info:",
                         )
                     else:
                         role_filter_opts = ["All matched roles"] + sorted(
@@ -1680,16 +1761,24 @@ elif page == "Resume and mock interview":
                                 jl, jr = st.columns([4.2, 1.3], vertical_alignment="center")
                                 with jl:
                                     st.markdown(f"**{j['title']}** - {j['company']}")
-                                    meta_parts = [j.get("location") or "See posting", f"Role fit: {j['matched_role']}"]
+                                    meta_parts = [j.get("location") or "See posting", f"Role: {j['matched_role']}"]
                                     if j.get("posted_at"):
                                         meta_parts.append(f"Updated: {j['posted_at']}")
                                     st.caption("  |  ".join(meta_parts))
-                                    badge_text = f"{j['match_score']}% match"
-                                    st.badge(badge_text, color="green" if j["match_score"] >= 65 else "blue")
-                                    src_label = "Live ATS posting" if j.get("source_type") == "live_ats" else "Verified web search"
+                                    b_row = st.container(horizontal=True, gap="xxsmall")
+                                    b_row.badge(
+                                        j.get("status", "Active"),
+                                        color="green",
+                                        icon=":material/check_circle:",
+                                    )
+                                    b_row.badge(
+                                        f"{j['match_score']}% match",
+                                        color="green" if j["match_score"] >= 65 else "blue",
+                                    )
+                                    src_label = "Direct ATS application" if j.get("source_type") == "live_ats" else "Verified web search"
                                     st.caption(f"Source: {j.get('source', '')} ({src_label})")
                                     if j.get("matched_skills"):
-                                        st.caption("Skill hits: " + ", ".join(j["matched_skills"]))
+                                        st.caption("Matched resume skills: " + ", ".join(j["matched_skills"]))
                                 with jr:
                                     st.link_button(
                                         "Apply",
@@ -1703,7 +1792,7 @@ elif page == "Resume and mock interview":
                     with st.container(border=True):
                         st.subheader("Search directly on live job boards and company portals")
                         st.caption(
-                            "Pre-filled search links (always active for companies like Apple, Chubb, Google, Microsoft, Amazon, LinkedIn, Internshala, and Naukri)."
+                            "Pre-filled search links across Glassdoor, LinkedIn, Naukri, Internshala, and company portals (Apple, Chubb, Google, Microsoft, Amazon, NVIDIA, etc.)."
                         )
                         company_links = [lk for lk in portal_links if lk["platform"].endswith("Careers")]
                         board_links = [lk for lk in portal_links if not lk["platform"].endswith("Careers")]

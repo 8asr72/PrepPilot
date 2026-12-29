@@ -250,6 +250,37 @@ def extract_pdf_pages(
                 )
                 pending_vision.append((index, img_bytes, mime, cleaned, needs_full_vision))
             elif cleaned:
+                # Detect image-based resume/document header banners on page 1 (e.g. Canva/black banner with name & email).
+                if index == 1 and has_images and "@" not in cleaned and vision_transcriber is not None:
+                    top_limit = page.rect.height * 0.25
+                    has_top_image = False
+                    for img_info in page.get_images(full=True):
+                        for rect in page.get_image_rects(img_info[0]):
+                            if rect.y0 < top_limit and rect.width > page.rect.width * 0.3:
+                                has_top_image = True
+                                break
+                        if has_top_image:
+                            break
+                    if has_top_image:
+                        try:
+                            clip = fitz.Rect(0, 0, page.rect.width, top_limit)
+                            banner_pix = page.get_pixmap(dpi=vision_dpi, clip=clip, alpha=False)
+                            b_bytes, b_mime = prepare_image_for_vision(
+                                banner_pix.tobytes("png"), max_px=max_image_px
+                            )
+                            banner_txt = clean_text(
+                                vision_transcriber(b_bytes, b_mime, f"{path.name} top header banner")
+                            )
+                            if banner_txt and banner_txt.lower() not in cleaned.lower():
+                                cleaned = f"[Header banner image text]\n{banner_txt}\n\n{cleaned}"
+                                per_page_results[index] = PageContent(
+                                    page_number=index, text=cleaned, method="text+vision"
+                                )
+                                stats["hybrid_pages"] += 1
+                                continue
+                        except Exception as exc:
+                            logger.debug("Header banner vision extraction skipped: %s", exc)
+
                 per_page_results[index] = PageContent(page_number=index, text=cleaned, method="text")
                 stats["text_pages"] += 1
             elif needs_full_vision:

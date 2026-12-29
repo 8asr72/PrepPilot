@@ -14,8 +14,12 @@ logger = logging.getLogger(__name__)
 
 TARGET_ROLES: tuple[str, ...] = (
     "AI/ML Intern",
-    "Machine Learning Engineer",
     "Generative AI / LLM Engineer",
+    "NLP Engineer",
+    "Computer Vision Engineer",
+    "Machine Learning Engineer",
+    "AI Application / Full-Stack AI Engineer",
+    "Python Backend Developer",
     "Software Development Engineer (SDE)",
     "Software Developer",
     "Backend Engineer",
@@ -55,23 +59,122 @@ TARGET_COMPANIES: tuple[str, ...] = (
 ROLE_SKILL_PROFILES: dict[str, dict[str, Any]] = {
     "AI/ML Intern": {
         "core": [
-            "Python", "Machine Learning", "Deep Learning", "PyTorch", "TensorFlow",
-            "Scikit-learn", "NumPy", "Pandas", "SQL", "Git", "Statistics",
-            "Model Evaluation", "NLP", "CNN", "LSTM", "Transformers",
+            "Python", "Machine Learning", "Deep Learning", "PyTorch",
+            "SQL", "Git", "Model Evaluation", "NLP", "CNN", "Transformers",
+        ],
+        "skill_groups": [
+            ("DL Framework (PyTorch/TensorFlow)", ["PyTorch", "TensorFlow", "Keras"]),
+            ("ML / Data Toolkit", ["Scikit-learn", "Logistic Regression", "Pandas", "NumPy", "TF-IDF"]),
         ],
         "bonus": [
-            "LLMs", "RAG", "FAISS", "HuggingFace", "DistilBERT", "FastAPI",
-            "Docker", "Data Preprocessing", "Exploratory Data Analysis",
-            "Prompt Engineering", "Computer Vision",
+            "LLMs", "RAG", "FAISS", "HuggingFace", "DistilBERT", "spaCy",
+            "Computer Vision", "ResNet-50", "EfficientNet-B3", "MobileNetV3-Large",
+            "FastAPI", "Docker", "Streamlit", "Sentence Transformers", "BM25",
+            "Cross-Encoder", "Whisper", "CI/CD", "pytest",
         ],
         "project_keywords": [
             "model", "dataset", "accuracy", "f1", "nlp", "ml", "cnn", "lstm",
             "transformer", "bert", "distilbert", "rag", "llm", "prediction",
             "classification", "regression", "neural", "vision", "training",
+            "ensemble", "resnet", "efficientnet", "mobilenet", "pytorch", "embedding",
         ],
         "keywords": [
-            "feature engineering", "cross-validation", "precision", "recall",
-            "hyperparameter tuning", "model evaluation", "deployment", "python",
+            "model evaluation", "precision", "recall", "classification",
+            "cross-validation", "hyperparameter tuning", "deployment", "python",
+        ],
+    },
+    "NLP Engineer": {
+        "core": [
+            "Python", "NLP", "Natural Language Processing", "Transformers",
+            "DistilBERT", "spaCy", "TF-IDF", "PyTorch", "SQL", "Git",
+        ],
+        "skill_groups": [
+            ("Transformer / NLP Stack", ["DistilBERT", "BERT", "Transformers", "HuggingFace", "spaCy", "NLTK"]),
+            ("Embeddings / Retrieval", ["Sentence Transformers", "FAISS", "BM25", "RAG"]),
+        ],
+        "bonus": [
+            "LLMs", "RAG", "Cross-Encoder", "RRF", "FastAPI", "Flask",
+            "Logistic Regression", "Docker", "Model Evaluation", "Explainability",
+            "Streamlit", "pytest",
+        ],
+        "project_keywords": [
+            "nlp", "text", "transformer", "bert", "distilbert", "spacy", "tf-idf",
+            "misinformation", "classification", "embedding", "sentiment", "rag", "llm",
+            "token", "preprocessing", "explainability", "speech",
+        ],
+        "keywords": [
+            "preprocessing", "embeddings", "classification", "tokenization",
+            "explainability", "transformers", "fine-tuning", "evaluation",
+        ],
+    },
+    "Computer Vision Engineer": {
+        "core": [
+            "Python", "Computer Vision", "Deep Learning", "PyTorch", "CNN",
+            "ResNet-50", "EfficientNet-B3", "MobileNetV3-Large", "Model Evaluation", "Git",
+        ],
+        "skill_groups": [
+            ("CV / DL Framework", ["PyTorch", "TensorFlow", "Keras", "OpenCV"]),
+            ("CNN Architectures", ["ResNet-50", "EfficientNet-B3", "MobileNetV3-Large", "CNN"]),
+        ],
+        "bonus": [
+            "Stacking Ensemble", "Ensemble Learning", "Vision OCR", "Docker",
+            "FastAPI", "IoT", "NumPy", "Pandas", "Scikit-learn", "SQL",
+        ],
+        "project_keywords": [
+            "image", "vision", "dataset", "cnn", "resnet", "efficientnet",
+            "mobilenet", "multi-class", "ensemble", "detection", "ocr", "pytorch",
+            "monitoring", "camera", "segmentation",
+        ],
+        "keywords": [
+            "image classification", "data augmentation", "transfer learning",
+            "ensemble", "inference", "latency", "accuracy", "evaluation",
+        ],
+    },
+    "AI Application / Full-Stack AI Engineer": {
+        "core": [
+            "Python", "LLMs", "RAG", "FastAPI", "REST API", "SQL",
+            "Git", "Docker", "Streamlit", "FAISS",
+        ],
+        "skill_groups": [
+            ("Backend API", ["FastAPI", "Flask", "Django", "Node.js"]),
+            ("AI Capabilities", ["RAG", "LLMs", "Groq API", "Whisper", "Vision OCR", "Transformers"]),
+        ],
+        "bonus": [
+            "Hybrid Retrieval", "BM25", "Cross-Encoder", "RRF", "SQLite", "MySQL",
+            "pytest", "CI/CD", "Chrome Extension", "DOM Manipulation",
+            "Speech-to-Text", "Text-to-Speech", "JavaScript", "React",
+        ],
+        "project_keywords": [
+            "rag", "llm", "api", "fastapi", "flask", "streamlit", "extension",
+            "voice", "speech", "dashboard", "assistant", "end-to-end", "ocr",
+            "whisper", "retrieval", "citation",
+        ],
+        "keywords": [
+            "end-to-end", "rest api", "rag", "evaluation", "deployment",
+            "latency", "security", "integration",
+        ],
+    },
+    "Python Backend Developer": {
+        "core": [
+            "Python", "FastAPI", "Flask", "REST API", "SQL", "MySQL",
+            "DBMS", "Git", "Docker", "pytest",
+        ],
+        "skill_groups": [
+            ("Python Web Framework", ["FastAPI", "Flask", "Django"]),
+            ("Relational DB", ["MySQL", "PostgreSQL", "SQLite", "SQL"]),
+        ],
+        "bonus": [
+            "CI/CD", "GitHub", "Unit Testing", "OOP", "DSA", "Normalization",
+            "Schema Design", "Transactions", "Redis", "PostgreSQL", "Linux",
+            "Operating Systems", "Computer Networks",
+        ],
+        "project_keywords": [
+            "api", "backend", "fastapi", "flask", "sqlite", "mysql", "database",
+            "endpoint", "validation", "security", "storage", "rest", "pytest",
+        ],
+        "keywords": [
+            "rest api", "schema design", "normalization", "transactions",
+            "unit testing", "ci/cd", "docker", "validation",
         ],
     },
     "Machine Learning Engineer": {
@@ -377,6 +480,14 @@ def _resolve_role_profile(target_role: str) -> dict[str, Any]:
     low = target_role.lower()
     if any(k in low for k in ("llm", "gen ai", "genai", "generative", "rag", "agent")):
         return ROLE_SKILL_PROFILES["Generative AI / LLM Engineer"]
+    if any(k in low for k in ("computer vision", "cv engineer", "cv intern", "image processing")):
+        return ROLE_SKILL_PROFILES["Computer Vision Engineer"]
+    if any(k in low for k in ("nlp", "natural language", "text mining")):
+        return ROLE_SKILL_PROFILES["NLP Engineer"]
+    if any(k in low for k in ("ai application", "full-stack ai", "fullstack ai", "applied ai")):
+        return ROLE_SKILL_PROFILES["AI Application / Full-Stack AI Engineer"]
+    if "python" in low and ("back" in low or "api" in low or "dev" in low):
+        return ROLE_SKILL_PROFILES["Python Backend Developer"]
     if any(k in low for k in ("ml intern", "ai intern", "ai/ml", "machine learning intern")):
         return ROLE_SKILL_PROFILES["AI/ML Intern"]
     if any(k in low for k in ("ml", "machine learning", "ai engineer", "deep learning")):
@@ -427,9 +538,13 @@ def _analyze_structure(raw_text: str, parsed: dict[str, Any]) -> dict[str, Any]:
     score = 100
 
     # Identity & contact info
+    if parsed.get("has_image_header"):
+        score -= 8
+        issues.append("Top contact header appears to be an image banner — legacy ATS parsers cannot read text baked into images (rebuild name, phone, email, and links as plain text).")
+        improvements.append("Replace the dark banner image header with plain selectable text (Name, Phone, Email, LinkedIn, GitHub).")
     if parsed.get("candidate_name"):
         strengths.append("Candidate name detected cleanly as selectable text.")
-    else:
+    elif not parsed.get("has_image_header"):
         score -= 10
         issues.append("Candidate name not detected in top text (may be missing or inside a header image/graphic).")
         improvements.append("Place your full name, email, phone, GitHub, and LinkedIn as plain text at the top (avoid image headers).")
@@ -566,6 +681,13 @@ def _heuristic_review(
         tl = term.lower()
         if tl in resume_items_low:
             return True
+        if term == "C":
+            return bool(
+                re.search(
+                    r"(?<![A-Za-z0-9+])C(?:\s*[,;/)]|\s+programming|\s+language|\s+and\s+C\+\+|\s*$)",
+                    raw_text,
+                )
+            )
         pat = rf"(?<![A-Za-z0-9]){re.escape(tl)}(?![A-Za-z0-9])"
         return bool(re.search(pat, resume_low))
 
@@ -573,9 +695,19 @@ def _heuristic_review(
     missing_core = [t for t in core_targets if not _present(t)]
     matched_bonus = [t for t in bonus_targets if _present(t) and t not in matched_core]
 
-    core_ratio = len(matched_core) / max(1, len(core_targets))
-    bonus_boost = min(15.0, len(matched_bonus) * 3.0)
-    skills_score = _clamp_int(core_ratio * 85.0 + bonus_boost)
+    # Credit skill equivalence groups (e.g., PyTorch satisfies PyTorch/TensorFlow requirement)
+    skill_groups = profile.get("skill_groups", []) if not jd_terms else []
+    group_hits = 0
+    for group_label, alts in skill_groups:
+        if any(_present(a) for a in alts):
+            group_hits += 1
+        else:
+            missing_core.append(group_label)
+
+    denom = max(1, len(core_targets) + len(skill_groups))
+    core_ratio = (len(matched_core) + group_hits) / denom
+    bonus_boost = min(20.0, len(matched_bonus) * 2.5)
+    skills_score = _clamp_int(core_ratio * 82.0 + bonus_boost)
 
     relevant_pool_low = {t.lower() for t in (*core_targets, *bonus_targets)}
     to_deemphasize = [
@@ -724,7 +856,8 @@ def _heuristic_review(
     if projects:
         first_proj = projects[0]
         p_name = first_proj.get("name", "Your project")
-        p_sum = (first_proj.get("summary") or f"Built {p_name}").strip()[:140]
+        p_sum_raw = (first_proj.get("summary") or f"Built {p_name}").strip()
+        p_sum = p_sum_raw[:140].rsplit(" ", 1)[0] + ("..." if len(p_sum_raw) > 140 else "") if len(p_sum_raw) > 140 else p_sum_raw
         bullet_rewrites.append(
             {
                 "before": p_sum,
@@ -865,14 +998,17 @@ class ResumeReviewer:
                         target_company=company,
                         job_description=jd,
                     ),
-                    max_tokens=3200,
+                    max_tokens=4096,
                 )
                 if parsed_json:
                     final_review = _normalize_llm_review(parsed_json, baseline)
                     final_review["review_provider"] = resp.provider
                     final_review["review_model"] = resp.model
                 else:
-                    final_review["review_error"] = "LLM returned empty or non-JSON review; showing local ATS analysis."
+                    final_review["review_error"] = (
+                        f"Model '{resp.model}' returned empty or non-JSON output ({len(resp.text)} chars); "
+                        "showing local ATS analysis."
+                    )
             except Exception as exc:
                 logger.warning("Groq resume review failed; using offline ATS scorer: %s", exc)
                 final_review["review_error"] = str(exc)
