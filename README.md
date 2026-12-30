@@ -102,6 +102,58 @@ Core PrepPilot does not depend on LangChain. To enable optional LLM-judged RAGAS
 - `preppilot/interview/` — Resume Analyzer (with Vision OCR & re-analysis) and Mock Interview engine
 - `preppilot/evaluation/` — Precision@K, Recall@K, MRR, latency, RAGAS (+ proxy), vector vs hybrid benchmark
 - `preppilot/api/` — FastAPI app (incl. `/api/config/models`, `/api/chat/suggestions`, `/api/resumes/{resume_id}/reanalyze`), Pydantic schemas, DI container (`state.py`)
-- `frontend/` — Streamlit UI (`app.py`), API client (`api_client.py`), and Custom Component v2 autocomplete search bar (`search_bar.py`)
+- `frontend/` — Streamlit UI (`app.py`), Job Discovery workspace (`job_discovery.py`), API client (`api_client.py`), and Custom Component v2 autocomplete search bar (`search_bar.py`)
 - `scripts/` — Sample PDF generator (`seed_samples.py`) & CLI evaluation runner (`run_evaluation.py`)
-- `tests/` — Pytest suite (`test_api.py`, `test_autocomplete.py`, `test_evaluation.py`, `test_ingestion.py`, `test_rag_and_study.py`, `test_resume_and_mock.py`, `test_retrieval.py`)
+- `tests/` — Pytest suite (`test_api.py`, `test_autocomplete.py`, `test_evaluation.py`, `test_ingestion.py`, `test_job_intelligence.py`, `test_rag_and_study.py`, `test_resume_and_mock.py`, `test_resume_review_and_jobs.py`, `test_retrieval.py`)
+
+## Job Discovery, Resume Matching & Career Intelligence
+
+PrepPilot includes a modular extension (`preppilot/jobs/`) integrated under **Resume and mock interview → Role match & live jobs**:
+
+```mermaid
+flowchart LR
+    RES["Resume (PDF/DOCX/TXT)"] --> PROF["CandidateProfile (Cached & Editable, PII-minimized)"]
+    SRC["Async Adapters (JSearch, Greenhouse, Lever, Ashby, Arbeitnow, Remotive, Optional Groq Web)"] --> NORM["Normalizer + Multi-Signal Deduplicator"]
+    NORM --> VER["JobVerifier (ATS APIs + HTML Content/Redirect Checks)"]
+    PROF --> ELIG["Deterministic EligibilityEngine"]
+    VER --> ELIG
+    ELIG --> HYB["HybridJobMatcher (FAISS + BM25 + RRF + Cross-Encoder)"]
+    HYB --> SECA["Top 5 Best Resume Matches"]
+    VER --> SECB["Top 10 Active Opportunities (VERIFIED_OPEN only)"]
+    SECA --> TRK["Saved Jobs, Application Tracker, Skill Gap & Job Interview Prep"]
+```
+
+### Supported Job Sources & Environment Variables
+
+Copy `.env.example` to `.env` and configure only what you need (no real API keys are hardcoded; unconfigured sources are cleanly disabled and surfaced in the UI):
+
+| Variable | Purpose | Required? |
+| --- | --- | --- |
+| `JSEARCH_API_KEY` / `JSEARCH_HOST` | RapidAPI JSearch broad India & global job aggregation | Optional (adapter disables gracefully if blank) |
+| `GREENHOUSE_BOARD_SLUGS` | Extra comma-separated `Company:slug` Greenhouse public boards | Optional (20 curated public boards included) |
+| `LEVER_BOARD_SLUGS` | Extra comma-separated `Company:slug` Lever public boards | Optional (curated boards included) |
+| `ASHBY_BOARD_SLUGS` | Extra comma-separated `Company:slug` Ashby public boards | Optional (curated boards included) |
+| `GROQ_API_KEY` | Enables optional Groq `browser_search`, richer skill-gap tips, and tailored interview questions | Optional (deterministic fallbacks always work) |
+| `JOB_CACHE_TTL_MINUTES` / `JOB_VERIFICATION_TTL_MINUTES` | Discovery cache and availability recheck TTLs (default `30` / `60` min) | Optional |
+| `JOB_WEIGHT_SKILLS`, `JOB_WEIGHT_SEMANTIC`, `JOB_WEIGHT_PROJECTS`, `JOB_WEIGHT_EDUCATION`, `JOB_WEIGHT_LOCATION` | Starting-point match weights (`0.35 / 0.25 / 0.20 / 0.10 / 0.10`) | Optional |
+
+### How Verification & Scoring Work
+
+- **Verification (`VERIFIED_OPEN` / `NEEDS_RECHECK` / `CLOSED`):** Does **not** rely on bare HTTP `200`. Uses source-specific Greenhouse/Lever/Ashby API verification where available, and HTML checks verifying redirect domain/path, explicit closed phrases, title match, and application controls. Only `VERIFIED_OPEN` vacancies enter **Top 10 Active Job Opportunities** (if fewer than 10 qualify, fewer than 10 are shown). Every check records its exact UTC timestamp in `job_verification_history`.
+- **Eligibility (`ELIGIBLE` / `POTENTIALLY_ELIGIBLE` / `NOT_ELIGIBLE`):** Evaluated deterministically for degree, specialization, graduation year, experience months, internship suitability, work authorization, and location. Missing information yields `POTENTIALLY_ELIGIBLE` with explicit evidence; LLM output never overrides hard mandatory checks.
+- **Resume Match % (Estimated Relevance Score):** Weighted starting point (`35%` required/preferred skill relevance with evidence strength discounting passing mentions, `25%` cached semantic cosine similarity + Cross-Encoder shortlist score, `20%` project/experience relevance, `10%` education/graduation alignment, `10%` location/work mode). Failed mandatory requirements cap scores and remain prominently flagged. This score is an **estimated relevance score**, **not** a calibrated probability of shortlisting, selection, or receiving an offer.
+
+### Database Tables Added (SQLite, Idempotent)
+
+`candidate_profiles`, `jobs`, `job_sources`, `job_verification_history`, `resume_job_matches`, `saved_jobs`, `job_applications`, and `skill_gap_reports` — canonical jobs are stored once and linked by `job_id` across resumes.
+
+### Running Tests & Known Limitations
+
+```powershell
+.\.venv\Scripts\pytest.exe -v
+```
+
+- External APIs (`JSearch`, `Greenhouse`, `Lever`, `Ashby`, `Arbeitnow`, `Remotive`, and Groq web search) require internet access (and API keys for JSearch / Groq).
+- JS-only SPA career pages that return HTTP `200` without static apply controls or ATS APIs are conservatively marked `NEEDS_RECHECK` rather than falsely assumed open.
+- Starting-point match weights are configurable and validated against unit benchmarks; they should be recalibrated if you collect larger labelled hiring datasets.
+- Demo vacancies are never inserted into live sections.

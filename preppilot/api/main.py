@@ -11,15 +11,22 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from preppilot.api.schemas import (
     AskRequest,
+    CandidateProfileUpdateRequest,
     CreateSessionRequest,
     EvaluationRunRequest,
     GenerateExercisesRequest,
     GenerateQuestionsRequest,
+    JobApplicationUpdateRequest,
+    JobDiscoverRequest,
+    JobFilterRequest,
+    JobInterviewPrepRequest,
     JobMatchRequest,
     RelatedTopicsRequest,
     ResumeReviewRequest,
     RuntimeConfigUpdate,
+    SaveJobRequest,
     SearchRequest,
+    SkillGapRequest,
     StartMockInterviewRequest,
     SubmitMockAnswerRequest,
 )
@@ -27,6 +34,11 @@ from preppilot.api.state import AppContainer
 from preppilot.config import Settings
 
 logger = logging.getLogger(__name__)
+if not logging.getLogger().handlers:
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+    )
 
 
 def create_app(container: AppContainer | None = None) -> FastAPI:
@@ -443,6 +455,204 @@ def create_app(container: AppContainer | None = None) -> FastAPI:
         if not deleted:
             raise HTTPException(status_code=404, detail="Resume not found.")
         return {"deleted": True, "resume_id": resume_id}
+
+    # ------------------------------------------------------------------
+    # Candidate Profile, Job Discovery, Verification & Career Intelligence
+    # ------------------------------------------------------------------
+    @fastapi_app.get("/api/resumes/{resume_id}/profile")
+    def get_candidate_profile(
+        resume_id: str,
+        request: Request,
+        rebuild: bool = Query(default=False),
+    ) -> dict:
+        try:
+            prof = get_c(request).job_intelligence.get_or_build_profile(
+                resume_id, force_rebuild=rebuild
+            )
+            return prof.to_dict()
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @fastapi_app.put("/api/resumes/{resume_id}/profile")
+    def update_candidate_profile(
+        resume_id: str,
+        payload: CandidateProfileUpdateRequest,
+        request: Request,
+    ) -> dict:
+        try:
+            updates = {k: v for k, v in payload.model_dump().items() if v is not None}
+            prof = get_c(request).job_intelligence.update_profile(resume_id, updates)
+            return prof.to_dict()
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @fastapi_app.get("/api/jobs/sources")
+    def list_job_sources(request: Request) -> dict:
+        return {"sources": get_c(request).job_intelligence.source_statuses()}
+
+    @fastapi_app.post("/api/jobs/discover")
+    def discover_jobs(payload: JobDiscoverRequest, request: Request) -> dict:
+        try:
+            return get_c(request).job_intelligence.discover_and_match(
+                resume_id=payload.resume_id,
+                extra_roles=payload.extra_roles,
+                preferred_location=payload.preferred_location,
+                country=payload.country,
+                city_filter=payload.city,
+                preferred_work_mode=payload.preferred_work_mode,
+                region=payload.region,
+                employment_types=payload.employment_types,
+                work_modes=payload.work_modes,
+                company_filter=payload.company_filter,
+                title_filter=payload.title_filter,
+                max_experience_years=payload.max_experience_years,
+                min_salary=payload.min_salary,
+                max_salary=payload.max_salary,
+                eligibility_statuses=payload.eligibility_statuses,
+                verification_statuses=payload.verification_statuses,
+                sort_by=payload.sort_by,
+                include_web_search=payload.include_web_search,
+                verify_availability=payload.verify_availability,
+                force_refresh=payload.force_refresh,
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @fastapi_app.post("/api/jobs/filter")
+    def filter_jobs(payload: JobFilterRequest, request: Request) -> dict:
+        return get_c(request).job_intelligence.filter_cached_jobs(
+            resume_id=payload.resume_id,
+            region=payload.region,
+            country=payload.country,
+            city=payload.city,
+            employment_types=payload.employment_types,
+            work_modes=payload.work_modes,
+            company_filter=payload.company_filter,
+            title_filter=payload.title_filter,
+            max_experience_years=payload.max_experience_years,
+            min_salary=payload.min_salary,
+            max_salary=payload.max_salary,
+            eligibility_statuses=payload.eligibility_statuses,
+            verification_statuses=payload.verification_statuses,
+            sort_by=payload.sort_by,
+            preferred_location=payload.preferred_location,
+        )
+
+    @fastapi_app.get("/api/jobs/saved")
+    def list_saved_jobs(
+        request: Request,
+        resume_id: str = Query(...),
+    ) -> dict:
+        return {"jobs": get_c(request).store.list_saved_jobs(resume_id)}
+
+    @fastapi_app.get("/api/jobs/applications")
+    def list_job_applications(
+        request: Request,
+        resume_id: str = Query(...),
+        status: str | None = Query(default=None),
+    ) -> dict:
+        return {
+            "applications": get_c(request).store.list_job_applications(
+                resume_id=resume_id, status=status
+            )
+        }
+
+    @fastapi_app.get("/api/jobs/{job_id}")
+    def get_job_detail(job_id: str, request: Request) -> dict:
+        c = get_c(request)
+        job = c.store.get_job(job_id)
+        if not job:
+            raise HTTPException(status_code=404, detail="Job not found.")
+        return {
+            "job": job,
+            "verification_history": c.store.list_job_verification_history(job_id),
+        }
+
+    @fastapi_app.post("/api/jobs/{job_id}/verify")
+    def verify_job(job_id: str, request: Request) -> dict:
+        try:
+            return get_c(request).job_intelligence.verify_single_job(job_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @fastapi_app.post("/api/jobs/{job_id}/save")
+    def save_job(job_id: str, payload: SaveJobRequest, request: Request) -> dict:
+        c = get_c(request)
+        if not c.store.get_job(job_id):
+            raise HTTPException(status_code=404, detail="Job not found.")
+        if not c.store.get_resume(payload.resume_id):
+            raise HTTPException(status_code=404, detail="Resume not found.")
+        return c.store.save_job(resume_id=payload.resume_id, job_id=job_id)
+
+    @fastapi_app.delete("/api/jobs/{job_id}/save")
+    def unsave_job(
+        job_id: str,
+        request: Request,
+        resume_id: str = Query(...),
+    ) -> dict:
+        removed = get_c(request).store.unsave_job(resume_id=resume_id, job_id=job_id)
+        return {"deleted": removed, "job_id": job_id}
+
+    @fastapi_app.put("/api/jobs/{job_id}/application")
+    def upsert_job_application(
+        job_id: str,
+        payload: JobApplicationUpdateRequest,
+        request: Request,
+    ) -> dict:
+        c = get_c(request)
+        if not c.store.get_job(job_id):
+            raise HTTPException(status_code=404, detail="Job not found.")
+        if not c.store.get_resume(payload.resume_id):
+            raise HTTPException(status_code=404, detail="Resume not found.")
+        try:
+            valid_status = c.job_intelligence.validate_application_status(payload.status)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return c.store.upsert_job_application(
+            resume_id=payload.resume_id,
+            job_id=job_id,
+            status=valid_status,
+            applied_at=payload.applied_at,
+            notes=payload.notes,
+        )
+
+    @fastapi_app.delete("/api/jobs/{job_id}/application")
+    def delete_job_application(
+        job_id: str,
+        request: Request,
+        resume_id: str = Query(...),
+    ) -> dict:
+        removed = get_c(request).store.delete_job_application(
+            resume_id=resume_id, job_id=job_id
+        )
+        return {"deleted": removed, "job_id": job_id}
+
+    @fastapi_app.post("/api/jobs/{job_id}/skill-gap")
+    def job_skill_gap(
+        job_id: str, payload: SkillGapRequest, request: Request
+    ) -> dict:
+        try:
+            return get_c(request).job_intelligence.generate_skill_gap(
+                resume_id=payload.resume_id,
+                job_id=job_id,
+                use_llm=payload.use_llm,
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @fastapi_app.post("/api/jobs/{job_id}/interview-prep")
+    def job_interview_prep(
+        job_id: str, payload: JobInterviewPrepRequest, request: Request
+    ) -> dict:
+        try:
+            return get_c(request).job_intelligence.generate_interview_prep(
+                resume_id=payload.resume_id,
+                job_id=job_id,
+                start_mock=payload.start_mock,
+                difficulty=payload.difficulty,
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
 
     # ------------------------------------------------------------------
     # Mock Interviews & Progress Analytics

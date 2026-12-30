@@ -295,6 +295,107 @@ class PrepPilotClient:
             },
         )
 
+    # Job Discovery, Verification, Tracking & Career Intelligence
+    def get_candidate_profile(self, resume_id: str, *, rebuild: bool = False) -> dict[str, Any]:
+        return self._request(
+            "GET",
+            f"/api/resumes/{resume_id}/profile",
+            params={"rebuild": str(rebuild).lower()},
+        )
+
+    def update_candidate_profile(self, resume_id: str, updates: dict[str, Any]) -> dict[str, Any]:
+        return self._request("PUT", f"/api/resumes/{resume_id}/profile", json=updates)
+
+    def list_job_sources(self) -> dict[str, Any]:
+        return self._request("GET", "/api/jobs/sources")
+
+    def discover_jobs(self, payload: dict[str, Any]) -> dict[str, Any]:
+        url = f"{self.base_url}/api/jobs/discover"
+        with httpx.Client(timeout=180.0) as client:
+            resp = client.post(url, json=payload)
+        if resp.status_code >= 400:
+            try:
+                detail = resp.json().get("detail", resp.text)
+            except Exception:
+                detail = resp.text
+            raise RuntimeError(f"API error ({resp.status_code}): {detail}")
+        return resp.json()
+
+    def filter_jobs(self, payload: dict[str, Any]) -> dict[str, Any]:
+        return self._request("POST", "/api/jobs/filter", json=payload)
+
+    def verify_job(self, job_id: str) -> dict[str, Any]:
+        return self._request("POST", f"/api/jobs/{job_id}/verify")
+
+    def save_job(self, job_id: str, resume_id: str) -> dict[str, Any]:
+        return self._request("POST", f"/api/jobs/{job_id}/save", json={"resume_id": resume_id})
+
+    def unsave_job(self, job_id: str, resume_id: str) -> dict[str, Any]:
+        return self._request("DELETE", f"/api/jobs/{job_id}/save", params={"resume_id": resume_id})
+
+    def list_saved_jobs(self, resume_id: str) -> dict[str, Any]:
+        return self._request("GET", "/api/jobs/saved", params={"resume_id": resume_id})
+
+    def upsert_job_application(
+        self,
+        *,
+        job_id: str,
+        resume_id: str,
+        status: str,
+        applied_at: str | None = None,
+        notes: str = "",
+    ) -> dict[str, Any]:
+        return self._request(
+            "PUT",
+            f"/api/jobs/{job_id}/application",
+            json={
+                "resume_id": resume_id,
+                "status": status,
+                "applied_at": applied_at,
+                "notes": notes,
+            },
+        )
+
+    def list_job_applications(
+        self, resume_id: str, status: str | None = None
+    ) -> dict[str, Any]:
+        params: dict[str, str] = {"resume_id": resume_id}
+        if status and status.upper() != "ALL":
+            params["status"] = status.upper()
+        return self._request("GET", "/api/jobs/applications", params=params)
+
+    def delete_job_application(self, job_id: str, resume_id: str) -> dict[str, Any]:
+        return self._request(
+            "DELETE", f"/api/jobs/{job_id}/application", params={"resume_id": resume_id}
+        )
+
+    def generate_skill_gap(
+        self, job_id: str, resume_id: str, *, use_llm: bool = True
+    ) -> dict[str, Any]:
+        return self._request(
+            "POST",
+            f"/api/jobs/{job_id}/skill-gap",
+            json={"resume_id": resume_id, "use_llm": use_llm},
+        )
+
+    def generate_job_interview_prep(
+        self,
+        job_id: str,
+        resume_id: str,
+        *,
+        start_mock: bool = False,
+        difficulty: str = "intermediate",
+    ) -> dict[str, Any]:
+        return self._request(
+            "POST",
+            f"/api/jobs/{job_id}/interview-prep",
+            json={
+                "resume_id": resume_id,
+                "start_mock": start_mock,
+                "difficulty": difficulty,
+            },
+        )
+
     # Mock interviews
     def start_mock_interview(
         self,

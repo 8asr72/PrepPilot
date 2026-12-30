@@ -82,6 +82,23 @@ class Settings(BaseSettings):
     # Supported subjects (extensible via config)
     subjects: tuple[str, ...] = DEFAULT_SUBJECTS
 
+    # Job Discovery, Verification & Matching (all optional; never fabricated when unset)
+    jsearch_api_key: str = ""
+    jsearch_host: str = "jsearch.p.rapidapi.com"
+    greenhouse_board_slugs: str = ""
+    lever_board_slugs: str = ""
+    ashby_board_slugs: str = ""
+    job_cache_ttl_minutes: int = Field(default=30, ge=1, le=1440)
+    job_verification_ttl_minutes: int = Field(default=60, ge=1, le=1440)
+    job_request_timeout_seconds: float = Field(default=8.0, ge=2.0, le=30.0)
+    job_max_concurrent_requests: int = Field(default=8, ge=1, le=20)
+    job_verify_max_jobs: int = Field(default=30, ge=5, le=100)
+    job_weight_skills: float = Field(default=0.35, ge=0.0, le=1.0)
+    job_weight_semantic: float = Field(default=0.25, ge=0.0, le=1.0)
+    job_weight_projects: float = Field(default=0.20, ge=0.0, le=1.0)
+    job_weight_education: float = Field(default=0.10, ge=0.0, le=1.0)
+    job_weight_location: float = Field(default=0.10, ge=0.0, le=1.0)
+
     @property
     def data_dir(self) -> Path:
         raw = Path(self.preppilot_data_dir)

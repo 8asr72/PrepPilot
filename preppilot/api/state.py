@@ -12,6 +12,7 @@ from preppilot.interview.job_matcher import JobMatcher
 from preppilot.interview.mock_interviewer import MockInterviewer
 from preppilot.interview.resume_analyzer import ResumeAnalyzer
 from preppilot.interview.resume_reviewer import ResumeReviewer
+from preppilot.jobs.service import JobIntelligenceService
 from preppilot.llm.groq_client import GroqLLMClient
 from preppilot.rag.autocomplete import AutocompleteEngine
 from preppilot.rag.pipeline import RAGPipeline
@@ -38,6 +39,7 @@ class AppContainer:
     resumes: ResumeAnalyzer
     resume_reviewer: ResumeReviewer
     job_matcher: JobMatcher
+    job_intelligence: JobIntelligenceService
     mock: MockInterviewer
     benchmark: RAGBenchmark
 
@@ -110,6 +112,14 @@ class AppContainer:
         mock = MockInterviewer(
             store=store, retriever=retriever, llm=llm, study_assistant=study
         )
+        job_intelligence = JobIntelligenceService(
+            settings=cfg,
+            store=store,
+            embedder=emb,
+            reranker=rr,
+            llm=llm,
+            mock_interviewer=mock,
+        )
         benchmark = RAGBenchmark(
             settings=cfg, store=store, retriever=retriever, rag=rag
         )
@@ -128,6 +138,7 @@ class AppContainer:
             resumes=resumes,
             resume_reviewer=resume_reviewer,
             job_matcher=job_matcher,
+            job_intelligence=job_intelligence,
             mock=mock,
             benchmark=benchmark,
         )
@@ -160,4 +171,5 @@ class AppContainer:
                 "audio_model": self.llm.audio_model,
                 "configured": self.llm.is_configured,
             },
+            "job_sources": self.job_intelligence.source_statuses(),
         }

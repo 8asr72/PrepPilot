@@ -91,6 +91,89 @@ class JobMatchRequest(BaseModel):
     limit: int = Field(default=24, ge=1, le=40)
 
 
+class CandidateProfileUpdateRequest(BaseModel):
+    candidate_name: str | None = None
+    education: dict[str, Any] | None = None
+    experience_months: int | None = Field(default=None, ge=0, le=600)
+    programming_languages: list[str] | None = None
+    frameworks_libraries: list[str] | None = None
+    databases: list[str] | None = None
+    tools_platforms: list[str] | None = None
+    technical_skills: list[str] | None = None
+    skills: list[str] | None = None
+    certifications: list[str] | None = None
+    achievements: list[str] | None = None
+    preferred_roles: list[str] | None = None
+    preferred_locations: list[str] | None = None
+    work_mode: list[str] | None = None
+    work_authorization: str | None = None
+
+
+class JobDiscoverRequest(BaseModel):
+    resume_id: str
+    extra_roles: list[str] | None = None
+    preferred_location: str = ""
+    country: str | None = None
+    city: str = ""
+    preferred_work_mode: str = ""
+    region: Literal["all", "india", "international"] = "all"
+    employment_types: list[str] | None = None
+    work_modes: list[str] | None = None
+    company_filter: str = ""
+    title_filter: str = ""
+    max_experience_years: float | None = Field(default=None, ge=0.0, le=30.0)
+    min_salary: float | None = Field(default=None, ge=0.0)
+    max_salary: float | None = Field(default=None, ge=0.0)
+    eligibility_statuses: list[str] | None = None
+    verification_statuses: list[str] | None = None
+    sort_by: Literal["best_match", "newest", "company", "location"] = "best_match"
+    include_web_search: bool = False
+    verify_availability: bool = True
+    force_refresh: bool = False
+
+
+class JobFilterRequest(BaseModel):
+    resume_id: str
+    region: Literal["all", "india", "international"] = "all"
+    country: str = ""
+    city: str = ""
+    employment_types: list[str] | None = None
+    work_modes: list[str] | None = None
+    company_filter: str = ""
+    title_filter: str = ""
+    max_experience_years: float | None = Field(default=None, ge=0.0, le=30.0)
+    min_salary: float | None = Field(default=None, ge=0.0)
+    max_salary: float | None = Field(default=None, ge=0.0)
+    eligibility_statuses: list[str] | None = None
+    verification_statuses: list[str] | None = None
+    sort_by: Literal["best_match", "newest", "company", "location"] = "best_match"
+    preferred_location: str = ""
+
+
+class SaveJobRequest(BaseModel):
+    resume_id: str
+
+
+class JobApplicationUpdateRequest(BaseModel):
+    resume_id: str
+    status: Literal[
+        "SAVED", "APPLIED", "ASSESSMENT", "INTERVIEW", "OFFER", "REJECTED", "WITHDRAWN"
+    ] = "APPLIED"
+    applied_at: str | None = None
+    notes: str = ""
+
+
+class SkillGapRequest(BaseModel):
+    resume_id: str
+    use_llm: bool = True
+
+
+class JobInterviewPrepRequest(BaseModel):
+    resume_id: str
+    start_mock: bool = False
+    difficulty: DifficultyLiteral = "intermediate"
+
+
 class EvaluationRunRequest(BaseModel):
     name: str = "Retrieval Benchmark"
     top_k: int = Field(default=5, ge=1, le=15)
